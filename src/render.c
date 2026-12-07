@@ -1,202 +1,509 @@
-/* render.c - two ray-cast views drawn into a RAM copy of their tiles.
+/* render.c - the 32X software renderer.
  *
- * Only the top half (64 rows) of each 152 x 128 view is drawn: wall textures are
- * symmetric about the horizon, so plane A shows the bottom half with the same
- * tiles V-flipped.  Sky and floor pixels are colour 0 and let plane B's
- * gradient show through.  Each view is 76 rays, 2 px wide; a ray is one byte per
- * row in a column-major tile buffer (stride 4).  Walls are drawn by compiled
- * scalers (src/gen/scalers.s).
+ * Each view is 76 rays wide; every ray is a 2-px column, written to the
+ * framebuffer as one 16-bit word per row (both pixels share a colour).  Rows
+ * are drawn at full vertical resolution.
  *
- * There are two RAM buffers matching two VRAM banks.  A frame is drawn into
- * buffer b, its changed tile columns are uploaded to bank b, then a FLIP job
- * points plane A at bank b.  Per buffer we remember what each ray holds, so an
- * unchanged ray costs nothing and only changed columns are uploaded.
+ *   walls    a Lodev-style DDA per column over the 32 x 32 map, with full
+ *            64 x 64 textures (the MD edition could only mirror the top half)
+ *   floors   row by row: one distance per row, the texel position steps
+ *            linearly across the columns.  The eye is at half wall height, so
+ *            the ceiling row mirrored about the horizon hits the very same
+ *            (u, v): one texel walk feeds both planes.  Open-sky arenas sample
+ *            a 512-column panorama by view angle instead of a ceiling.
+ *   lighting every arena has a 32-level colour map (tools/build_assets.py)
+ *            that fades towards its fog colour.  Walls and sprites pick a
+ *            level from their distance, floors from their row; walls facing
+ *            north/south are a little darker (this replaces the MD edition's
+ *            separate dark textures).  The colour map is stored with each
+ *            entry doubled (two pixels per word).
+ *   sprites  stored once at their largest size and scaled here, clipped per
+ *            column against the wall depth buffer.
+ *
+ * Views are independent: the master draws views 0 (and 2), the slave views 1
+ * (and 3), straight into disjoint parts of the uncached framebuffer.
  */
-#include "game.h"
+#include "render.h"
+#ifdef RENDER_DEBUG
+#include <stdio.h>
+#endif
 
-#define COLBYTES 256
-#define NCOLS    (2 * VIEW_TC)
-#define BUFBYTES (NCOLS * COLBYTES)
+#define TEX 64
 
-static u8 vbuf0[BUFBYTES] __attribute__((aligned(4)));
-static u8 vbuf1[BUFBYTES] __attribute__((aligned(4)));
-u8 *viewbuf[2] = { vbuf0, vbuf1 };
-u8 cur_buf;
-u16 zbuf[2][NRAYS];
+RenderFrame rframe;
+u8 *fb_base;
 
-static u16 sig[2][2][NRAYS];      /* [buffer][view][ray]: hh | u << 8 | tex parity... */
-static u8 stex[2][2][NRAYS];
-static u8 ptop[2][2][NRAYS];      /* first wall row drawn (64 = none) */
+/* ---- arena data copied to SDRAM (cached, faster than the cartridge) */
+static u8 tex_walls[7][TEX * TEX] __attribute__((aligned(16)));
+static u8 tex_floor[TEX * TEX] __attribute__((aligned(16)));
+static u8 tex_ceil[TEX * TEX] __attribute__((aligned(16)));
+static u16 cmap16[32 * 256] __attribute__((aligned(16)));
+static const u8 *sky;               /* ROM, SKY_W x SKY_H column-major, or 0 */
+static u8 has_ceil;
 
-/* cast results per view */
-static u8 r_hh[2][NRAYS], r_u[2][NRAYS], r_tex[2][NRAYS];
-static u16 r_cell[2][NRAYS];
-static u16 cam_x[2], cam_y[2], cam_a[2];
-static u8 cam_ok[2];
-static const u8 * const *texp;
+/* ---- per view scratch (a view is drawn by one CPU only) */
+static u32 zbuf[MAXPL][NRAYS];
+static s16 halfh[MAXPL][NRAYS];
+static const u8 *skyp[MAXPL][NRAYS];
+static u32 rowdist[72];             /* Q16 distance of the floor row r below the horizon */
+extern const s16 rayang8[NRAYS];    /* tables.c: angle of each ray, 1/8192 turn */
 
-extern const void * const sc_tab[256];
-
-void render_invalidate(void)
+static inline s32 fixmul(s32 a, s32 b)
 {
-    u8 b, v, i;
-    for (b = 0; b < 2; b++)
-        for (v = 0; v < 2; v++)
-            for (i = 0; i < NRAYS; i++) { sig[b][v][i] = 0xFFFF; stex[b][v][i] = 0xFF; }
-    cam_ok[0] = cam_ok[1] = 0;
+#ifdef __sh__
+    s32 lo, hi;
+    __asm__("dmuls.l %2,%3\n\tsts mach,%1\n\tsts macl,%0\n\txtrct %1,%0"
+            : "=r"(lo), "=&r"(hi) : "r"(a), "r"(b) : "mach", "macl");
+    return lo;
+#else
+    return (s32)(((int64_t)a * b) >> 16);
+#endif
 }
 
-void render_init(u8 lvl)
+static inline int light_level(u32 d)
 {
-    u8 b, v, i;
-    texp = (const u8 * const *)lvl_tex[lvl];
-    memset(vbuf0, 0, BUFBYTES);
-    memset(vbuf1, 0, BUFBYTES);
-    for (b = 0; b < 2; b++)
-        for (v = 0; v < 2; v++)
-            for (i = 0; i < NRAYS; i++) ptop[b][v][i] = 64;
-    render_invalidate();
-    cur_buf = 0;
+    u32 l = (d * 3) >> 17;          /* 1.5 levels per cell */
+    return l > 31 ? 31 : (int)l;
 }
 
-static inline s32 muls16(s16 a, s16 b)
+void render_level(u8 lvl)
 {
-    s32 r = a;
-    __asm__("muls.w %1,%0" : "+d"(r) : "dm"(b) : "cc");
-    return r;
-}
-static inline u32 mulu16(u16 a, u16 b)
-{
-    u32 r = a;
-    __asm__("mulu.w %1,%0" : "+d"(r) : "dm"(b) : "cc");
-    return r;
-}
-
-/* one ray: fills hh, u, tex, cell, z for (v, i) */
-static void cast_ray(u8 v, u8 i, u16 px, u16 py, u16 ang)
-{
-    s16 ca = sin14[(ang + 256) & 1023], sa = sin14[ang & 1023];
-    u16 ddx = ddtab[ang & 1023], ddy = ddtab[(ang - 256) & 1023];
-    u16 fx = px & 255, fy = py & 255;
-    u16 sdx, sdy, dist;
-    s16 sx, sy;
-    u16 cell = ((py >> 8) << 5) | (px >> 8);
-    u8 side, m;
-    if (ca >= 0) { sx = 1; sdx = mulu16(256 - fx, ddx) >> 8; }
-    else { sx = -1; sdx = mulu16(fx, ddx) >> 8; }
-    if (sa >= 0) { sy = 32; sdy = mulu16(256 - fy, ddy) >> 8; }
-    else { sy = -32; sdy = mulu16(fy, ddy) >> 8; }
-    for (;;) {
-        if (sdx < sdy) {
-            cell += sx; dist = sdx; sdx += ddx; side = 0;
-        } else {
-            cell += sy; dist = sdy; sdy += ddy; side = 1;
-        }
-        cell &= 1023;
-        m = map[cell];
-        if (m) break;
+    const ArenaGfx *A = &arena_tab[lvl];
+    int i, k;
+    for (k = 0; k < A->nwalls && k < 7; k++) {
+        const u32 *s = (const u32 *)A->walls[k];
+        u32 *d = (u32 *)tex_walls[k];
+        for (i = 0; i < TEX * TEX / 4; i++) d[i] = s[i];
     }
+    for (; k < 7; k++)
+        for (i = 0; i < TEX * TEX; i++) tex_walls[k][i] = tex_walls[0][i];
+    for (i = 0; i < TEX * TEX; i++) tex_floor[i] = A->floor[i];
+    has_ceil = A->ceil != 0;
+    if (has_ceil)
+        for (i = 0; i < TEX * TEX; i++) tex_ceil[i] = A->ceil[i];
+    sky = A->sky;
+    for (i = 0; i < 32 * 256; i++) {
+        u16 c = A->colormap[i];
+        cmap16[i] = (u16)(c << 8 | c);
+    }
+    for (i = 0; i < 72; i++)
+        rowdist[i] = ((u32)FOCAL << 16) / (u32)(2 * i + 1);
+}
+
+/* ------------------------------------------------------------------ walls */
+static void cast_and_draw_walls(u8 v, const ViewDef *V, s32 posx, s32 posy, s32 dirx, s32 diry)
+{
+    u16 *fbw = (u16 *)fb_base;
+    s16 hz = V->y0 + (V->h >> 1);
+    s16 ytop = V->y0, ybot = V->y0 + V->h;
+    u16 *col0 = fbw + (V->x0 >> 1);
+    int c;
+    u32 *zb = zbuf[v];
+    s16 *hh = halfh[v];
+    for (c = 0; c < NRAYS; c++) {
+        s32 k = 2 * c + 1 - NRAYS;
+        s32 rdx = dirx - diry * k / FOCAL;
+        s32 rdy = diry + dirx * k / FOCAL;
+        s32 mx = posx >> 16, my = posy >> 16;
+        u32 fx = (posx >> 8) & 255, fy = (posy >> 8) & 255;
+        u32 ax = rdx < 0 ? -rdx : rdx, ay = rdy < 0 ? -rdy : rdy;
+        u32 ddx, ddy, sdx, sdy, perp;
+        s32 sx, sy;
+        int side, m;
+        if (ax < 0x200) ax = 0x200;
+        if (ay < 0x200) ay = 0x200;
+        ddx = 0xFFFFFFFFu / ax;
+        ddy = 0xFFFFFFFFu / ay;
+        if (rdx < 0) { sx = -1; sdx = (fx * ddx) >> 8; } else { sx = 1; sdx = ((256 - fx) * ddx) >> 8; }
+        if (rdy < 0) { sy = -32; sdy = (fy * ddy) >> 8; } else { sy = 32; sdy = ((256 - fy) * ddy) >> 8; }
+        {
+            int cellidx = (my << 5) | mx;
+            for (;;) {
+                if (sdx < sdy) { cellidx += sx; sdx += ddx; side = 0; }
+                else { cellidx += sy; sdy += ddy; side = 1; }
+                cellidx &= 1023;
+                m = map[cellidx];
+                if (m) break;
+            }
+        }
+        perp = side ? sdy - ddy : sdx - ddx;
+        if (perp < 0x1000) perp = 0x1000;
+        zb[c] = perp;
+        {
+            s32 h2 = (s32)(((u32)FOCAL << 15) / perp);      /* half wall height, px */
+            s32 y0, y1, u, wx;
+            u32 step, tv;
+            const u8 *tex;
+            const u16 *cm;
+            u16 *dst;
+            int lvl;
+            hh[c] = (s16)(h2 > 200 ? 200 : h2);
+            if (side == 0) {
+                wx = posy + fixmul((s32)perp, rdy);
+                u = ((u32)wx >> 10) & 63;
+                if (rdx < 0) u = 63 - u;
+            } else {
+                wx = posx + fixmul((s32)perp, rdx);
+                u = ((u32)wx >> 10) & 63;
+                if (rdy > 0) u = 63 - u;
+            }
+            tex = tex_walls[(m >= 1 && m <= 7) ? m - 1 : 0] + (u << 6);
+            lvl = light_level(perp) + (side ? 3 : 0);
+            if (lvl > 31) lvl = 31;
+            cm = cmap16 + (lvl << 8);
+            step = (perp * 64) / FOCAL;                     /* texels per row, Q16 */
+            y0 = hz - h2; y1 = hz + h2;
+            if (y0 < ytop) y0 = ytop;
+            if (y1 > ybot) y1 = ybot;
+            /* texel row at the centre of screen row y: 32 + (y + 0.5 - hz) * step */
+            tv = (u32)((32 << 16) + (s32)(2 * (y0 - hz) + 1) * (s32)(step >> 1));
+            dst = col0 + y0 * (SCREEN_W / 2) + c;
+            for (; y0 < y1; y0++) {
+                *dst = cm[tex[(tv >> 16) & 63]];
+                tv += step;
+                dst += SCREEN_W / 2;
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ floors, ceilings, sky */
+static void draw_planes(u8 v, const ViewDef *V, s32 posx, s32 posy, s32 dirx, s32 diry, u16 ang)
+{
+    u16 *fbw = (u16 *)fb_base;
+    s16 hz = V->y0 + (V->h >> 1);
+    int half = V->h >> 1, r, c;
+    s16 *hh = halfh[v];
+    int minh = 999;
+    const u8 **sp = skyp[v];
+    /* the leftmost ray and the change per column (Q16) */
+    s32 rdx0 = dirx - diry * (1 - NRAYS) / FOCAL;
+    s32 rdy0 = diry + dirx * (1 - NRAYS) / FOCAL;
+    s32 drdx = -diry * 2 / FOCAL, drdy = dirx * 2 / FOCAL;
+    for (c = 0; c < NRAYS; c++) if (hh[c] < minh) minh = hh[c];
+    if (!has_ceil && sky) {
+        /* sky column per ray, from the ray's angle (1/8192 turn units) */
+        for (c = 0; c < NRAYS; c++) {
+            s32 a8 = (s32)ang * 8 + rayang8[c];
+            u32 col = ((u32)a8 >> 4) & (SKY_W - 1);
+            sp[c] = sky + col * SKY_H + (SKY_H - 1);
+        }
+    }
+    for (r = minh; r < half; r++) {
+        u32 rd = rowdist[r];
+        s32 fxp = posx + fixmul((s32)rd, rdx0), fyp = posy + fixmul((s32)rd, rdy0);
+        s32 dfx = fixmul((s32)rd, drdx), dfy = fixmul((s32)rd, drdy);
+        const u16 *cm = cmap16 + (light_level(rd) << 8);
+        u16 *fl = fbw + (hz + r) * (SCREEN_W / 2) + (V->x0 >> 1);
+        u16 *cl = fbw + (hz - 1 - r) * (SCREEN_W / 2) + (V->x0 >> 1);
+        /* unsigned: the SH-2 has no barrel shifter, and GCC turns signed
+           shifts by 6..10 into library calls */
+        u32 ux = (u32)fxp, uy = (u32)fyp, dux = (u32)dfx, duy = (u32)dfy;
+        if (has_ceil) {
+            for (c = 0; c < NRAYS; c++) {
+                if (hh[c] <= r) {
+                    u32 t = ((uy >> 4) & (63 << 6)) | ((ux >> 10) & 63);
+                    fl[c] = cm[tex_floor[t]];
+                    cl[c] = cm[tex_ceil[t]];
+                }
+                ux += dux; uy += duy;
+            }
+        } else {
+            const u16 *cs = cmap16;
+            for (c = 0; c < NRAYS; c++) {
+                if (hh[c] <= r) {
+                    u32 t = ((uy >> 4) & (63 << 6)) | ((ux >> 10) & 63);
+                    fl[c] = cm[tex_floor[t]];
+                    cl[c] = sky ? cs[sp[c][-r]] : 0;
+                }
+                ux += dux; uy += duy;
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ sprites */
+/* per object type: z lift in 1/64 of the half wall height (MD edition) */
+static const u8 type_z[NOBJTYPES] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* items */
+                                      40, 8, 44, 30, 36,                          /* projectiles */
+                                      10, 44, 44, 0, 50 };                        /* effects */
+/* emissive things ignore distance lighting */
+static const u8 type_bright[NOBJTYPES] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+                                           1, 0, 1, 1, 1,
+                                           1, 0, 1, 1, 0 };
+
+#define NVIS 24
+typedef struct { const SprImg *img; s32 depth; s16 cx, bot; u32 scale, istep; u8 flip, bright; } Vis;
+static Vis vis[MAXPL][NVIS];
+static u8 nvis[MAXPL];
+
+static void consider(u8 v, const ViewDef *V, const Player *P, s16 dx, s16 dy, u8 g, u8 z, u8 flip, u8 bright)
+{
+    s32 ca = sin14[(P->a + 256) & 1023], sa = sin14[P->a & 1023];
+    /* camera space, Q16 cells (dx, dy are 8.8) */
+    s32 depth = ((s32)dx * ca + (s32)dy * sa) / 64;
+    s32 lat = ((s32)dy * ca - (s32)dx * sa) / 64;
+    s32 sx, hq8, scale, istep;
+    const SprImg *img = &spr_tab[g];
+    Vis *e;
+    int j, n;
+    if (depth < 0x3000) return;
+    if ((lat < 0 ? -lat : lat) > depth + (img->w << 9)) return;   /* well outside the 55 degree view */
+    sx = (lat * FOCAL) / depth;
+    hq8 = (s32)(((u32)FOCAL << 23) / (u32)depth);
+    scale = ((hq8 << 8) / img->refhh) << 8;
+    istep = ((s32)img->refhh << 16) / hq8;
+    if (!scale) return;
+    n = nvis[v];
+    if (n == NVIS) {
+        if (vis[v][0].depth >= depth) return;          /* list is far to near: drop the farthest */
+        for (j = 0; j < NVIS - 1; j++) vis[v][j] = vis[v][j + 1];
+        n = NVIS - 1;
+    } else nvis[v]++;
+    for (j = n; j > 0 && vis[v][j - 1].depth < depth; j--) vis[v][j] = vis[v][j - 1];
+    e = &vis[v][j];
+    e->img = img;
+    e->depth = depth;
+    e->cx = V->x0 + (VIEW_W / 2) + sx;
     {
-        u16 perp = mulu16(dist, raycos[i]) >> 8;
-        u16 k = perp >> 2;
-        u16 u;
-        if (k > 2047) k = 2047;
-        r_hh[v][i] = hhtab[k];
-        zbuf[v][i] = perp;
-        if (side == 0) {
-            u = (py + (s16)(muls16((s16)dist, sa) >> 14)) & 255;
-            u >>= 2;
-            if (ca < 0) u = 63 - u;
-        } else {
-            u = (px + (s16)(muls16((s16)dist, ca) >> 14)) & 255;
-            u >>= 2;
-            if (sa > 0) u = 63 - u;
-        }
-        r_u[v][i] = u;
-        r_tex[v][i] = (m << 1) | side;
-        r_cell[v][i] = cell | (side << 15);
+        s32 hh = hq8 >> 8;
+        s32 b = V->y0 + (V->h >> 1) + hh - ((z * hh) >> 6);
+        e->bot = (s16)(b > 400 ? 400 : b);
+    }
+    e->scale = scale;
+    e->istep = istep;
+    e->flip = flip;
+    e->bright = bright;
+}
+
+static u8 abs8(s16 v) { v = v < 0 ? -v : v; v >>= 4; return v > 255 ? 255 : (u8)v; }
+
+/* which of the 8 Doom rotations of player o the viewer at (vx,vy) sees */
+static u8 rotation(const Player *o, u16 vx, u16 vy)
+{
+    s16 f, r;
+    u8 af, ar, s;
+    project(o->a, vx - o->x, vy - o->y, &f, &r);
+    af = abs8(f); ar = abs8(r);
+    if ((u16)ar * 106 < (u16)af * 44) s = f >= 0 ? 0 : 4;
+    else if ((u16)af * 106 < (u16)ar * 44) s = r >= 0 ? 2 : 6;
+    else if (f >= 0) s = r >= 0 ? 1 : 7;
+    else s = r >= 0 ? 3 : 5;
+    return (8 - s) & 7;
+}
+
+u8 player_graphic(const Player *o, u8 rot, u8 *flip)
+{
+    u8 base = G_SKIN0 + o->skin * NSKINGFX;
+    *flip = 0;
+    if (o->dead) {
+        u8 d = o->dead;
+        return base + (d < 6 ? 12 : d < 12 ? 13 : d < 18 ? 14 : 15);
+    }
+    if (rot == 0 && o->attack_t) return base + 10;
+    if (o->pain_t && (rot == 0 || rot == 1 || rot == 7)) return base + 11;
+    if (rot > 4) { *flip = 1; rot = 8 - rot; }
+    return base + rot + (((o->anim >> 3) & 1) ? 5 : 0);
+}
+
+static u8 obj_graphic(const Obj *o, u16 frame)
+{
+    switch (o->type) {
+    case OT_PLASMA: return G_PLASMA;
+    case OT_GRENADE: return G_GRENADE;
+    case OT_ROCKET: return G_ROCKET;
+    case OT_FLAME: return o->timer > 12 ? G_FLAME0 : G_FLAME1;
+    case OT_BFGBALL: return G_BFGBALL;
+    case OT_EXPLO: return o->timer > 12 ? G_EXPLO0 : o->timer > 6 ? G_EXPLO1 : G_EXPLO2;
+    case OT_PUFF: return G_PUFF;
+    case OT_SPARK: return G_SPARK;
+    case OT_TFOG: return o->timer > 12 ? G_TFOG0 : G_TFOG1;
+    case OT_BLOOD: return o->timer > 8 ? G_BLOOD0 : G_BLOOD1;
+    case OT_POWER: return (frame & 16) ? G_MEGA1 : G_POWER;
+    default: return o->type;      /* items 0..12 follow the object types */
     }
 }
 
-static void cast_view(u8 v)
+static void collect(u8 v, const ViewDef *V)
 {
-    Player *P = &pl[v];
-    u16 px = P->x, py = P->y, a = P->a;
-    u8 i;
-    for (i = 0; i < NRAYS; i += 2)
-        cast_ray(v, i, px, py, (a + rayoff[i]) & 1023);
-    for (i = 1; i < NRAYS; i += 2) {
-        if (i + 1 < NRAYS && r_cell[v][i - 1] == r_cell[v][i + 1]) {
-            u8 u0 = r_u[v][i - 1], u1 = r_u[v][i + 1];
-            s16 du = (s16)u1 - u0;
-            if (du > -12 && du < 12) {
-                r_hh[v][i] = (r_hh[v][i - 1] + r_hh[v][i + 1] + 1) >> 1;
-                r_u[v][i] = (u0 + u1) >> 1;
-                r_tex[v][i] = r_tex[v][i - 1];
-                r_cell[v][i] = r_cell[v][i - 1];
-                zbuf[v][i] = (zbuf[v][i - 1] + zbuf[v][i + 1]) >> 1;
-                continue;
+    const Player *P = &pl[V->player];
+    const Obj *o;
+    u8 q, k;
+    nvis[v] = 0;
+    for (q = 0; q < nplayers; q++) {
+        const Player *O = &pl[q];
+        u8 flip, g;
+        if (q == V->player) continue;
+        if (shield[q] && (rframe.frame & 1)) continue;           /* spawn shield: flicker */
+        if (O->dead && O->gib && O->dead > 4) continue;
+        g = player_graphic(O, rotation(O, P->x, P->y), &flip);
+        consider(v, V, P, O->x - P->x, O->y - P->y, g, 0, flip, 0);
+    }
+    for (k = 0, o = objs; k < MAXOBJ; k++, o++) {
+        u8 t = o->type;
+        s16 dx, dy;
+        if (t == OT_NONE || o->state) continue;
+        dx = o->x - P->x; dy = o->y - P->y;
+        if (dx > 0x0E00 || dx < -0x0E00 || dy > 0x0E00 || dy < -0x0E00) continue;
+        consider(v, V, P, dx, dy, obj_graphic(o, rframe.frame), type_z[t], 0, type_bright[t]);
+    }
+}
+
+/* one scaled sprite in 2-px columns, clipped to the view and the depth buffer */
+static void draw_vis(u8 v, const ViewDef *V, const Vis *e)
+{
+    const SprImg *s = e->img;
+    u16 *fbw = (u16 *)fb_base;
+    s32 x0 = e->cx + ((e->flip ? -(s->left + s->w) : s->left) * (s32)e->scale >> 16);
+    s32 y0 = e->bot + (s->top * (s32)e->scale >> 16);
+    s32 x1 = x0 + ((s->w * (s32)e->scale) >> 16);
+    s32 vx0 = V->x0, vx1 = V->x0 + VIEW_W, vy0 = V->y0, vy1 = V->y0 + V->h;
+    s32 x;
+    const u16 *cm = cmap16 + ((e->bright ? 0 : light_level((u32)e->depth)) << 8);
+    const u8 *data = s->data;
+    if (x0 < vx0) x0 = vx0;
+    if (x1 > vx1) x1 = vx1;
+    x0 &= ~1;
+    for (x = x0; x < x1; x += 2) {
+        int c = (x - vx0) >> 1;
+        s32 tc, ya, yb, top, len, y;
+        u32 tv;
+        const u8 *post;
+        if (zbuf[v][c] < (u32)e->depth) continue;
+        tc = (((x + 1 - (e->cx + ((e->flip ? -(s->left + s->w) : s->left) * (s32)e->scale >> 16))) * e->istep) >> 16);
+        if (tc < 0 || tc >= s->w) continue;
+        if (e->flip) tc = s->w - 1 - tc;
+        post = data + ((data[tc * 2] << 8) | data[tc * 2 + 1]);
+        top = post[0]; len = post[1];
+        if (!len) continue;
+        ya = y0 + ((top * (s32)e->scale) >> 16);
+        yb = y0 + (((top + len) * (s32)e->scale) >> 16);
+        if (ya < vy0) ya = vy0;
+        if (yb > vy1) yb = vy1;
+        if (ya >= yb) continue;
+        /* texel row of screen row ya, measured from the post's first texel */
+        tv = (u32)(((ya - y0) * e->istep) + (e->istep >> 1)) - ((u32)top << 16);
+        post += 2;
+        {
+            u16 *dst = fbw + ya * (SCREEN_W / 2) + (x >> 1);
+            for (y = ya; y < yb; y++) {
+                u32 t = tv >> 16;
+                if (t < (u32)len) {
+                    u8 p = post[t];
+                    if (p) *dst = cm[p];
+                }
+                tv += e->istep;
+                dst += SCREEN_W / 2;
             }
         }
-        cast_ray(v, i, px, py, (a + rayoff[i]) & 1023);
     }
 }
 
-static inline void run_scaler(const void *fn, const u8 *src, u8 *dst)
+/* full-resolution scaled sprite with no depth test: first-person weapons and
+ * the menus.  (x, y) is where the image's (left, top) offset is measured from. */
+void draw_sprite_1px(const SprImg *s, s16 x, s16 y, u32 scale, u8 flip, s16 cx0, s16 cy0, s16 cx1, s16 cy1)
 {
-    register const u8 *a0 __asm__("a0") = src;
-    register u8 *a1 __asm__("a1") = dst;
-    register const void *a2 __asm__("a2") = fn;
-    __asm__ volatile("jsr (%2)" : "+a"(a0), "+a"(a1) : "a"(a2) : "d0", "cc", "memory");
-}
-
-/* draws both views into buffer cur_buf and queues the changed columns; returns
-   the number of columns uploaded */
-u8 render_views(void)
-{
-    u8 b = cur_buf, v, i, ncol = 0;
-    u8 *buf = viewbuf[b];
-    u32 dirty0 = 0, dirty1 = 0;        /* per view: tile column bits */
-    for (v = 0; v < 2; v++) {
-        Player *P = &pl[v];
-        if (!cam_ok[v] || cam_x[v] != P->x || cam_y[v] != P->y || cam_a[v] != P->a) {
-            cam_x[v] = P->x; cam_y[v] = P->y; cam_a[v] = P->a; cam_ok[v] = 1;
-            cast_view(v);
-        }
-        for (i = 0; i < NRAYS; i++) {
-            u8 hh = r_hh[v][i], u = r_u[v][i], t = r_tex[v][i];
-            u16 s = hh | ((u16)u << 8);
-            u8 top, old;
-            u8 *dst;
-            if (sig[b][v][i] == s && stex[b][v][i] == t) continue;
-            sig[b][v][i] = s; stex[b][v][i] = t;
-            dst = buf + (v * VIEW_TC + (i >> 2)) * COLBYTES + (i & 3);
-            top = hh >= 64 ? 0 : 64 - hh;
-            old = ptop[b][v][i];
-            if (top > old) {
-                u8 *p = dst + old * 4;
-                u8 y;
-                for (y = old; y < top; y++, p += 4) *p = 0;
+    s32 X0 = x + ((flip ? -(s->left + s->w) : s->left) * (s32)scale >> 16);
+    s32 Y0 = y + (s->top * (s32)scale >> 16);
+    s32 X1 = X0 + ((s->w * (s32)scale) >> 16);
+    u32 istep = (u32)(((u32)1 << 31) / (scale >> 1));
+    s32 xx, sx0 = X0;
+    const u8 *data = s->data;
+    if (!scale) return;
+    if (X0 < cx0) X0 = cx0;
+    if (X1 > cx1) X1 = cx1;
+    for (xx = X0; xx < X1; xx++) {
+        s32 tc;
+        const u8 *post;
+        s32 top, len, ya, yb, yy;
+        u32 tv;
+        tc = (s32)(((u32)(xx - sx0) * istep + (istep >> 1)) >> 16);
+        if (tc < 0 || tc >= s->w) continue;
+        if (flip) tc = s->w - 1 - tc;
+        post = data + ((data[tc * 2] << 8) | data[tc * 2 + 1]);
+        top = post[0]; len = post[1];
+        if (!len) continue;
+        ya = Y0 + ((top * (s32)scale) >> 16);
+        yb = Y0 + (((top + len) * (s32)scale) >> 16);
+        if (ya < cy0) ya = cy0;
+        if (yb > cy1) yb = cy1;
+        if (ya >= yb) continue;
+        tv = (u32)((ya - Y0) * istep + (istep >> 1)) - ((u32)top << 16);
+        post += 2;
+        {
+            u8 *dst = fb_base + ya * SCREEN_W + xx;
+            for (yy = ya; yy < yb; yy++) {
+                u32 t = tv >> 16;
+                if (t < (u32)len && post[t]) *dst = post[t];
+                tv += istep;
+                dst += SCREEN_W;
             }
-            ptop[b][v][i] = top;
-            run_scaler(sc_tab[hh], texp[t] + (u << 5), dst);
-            if (v) dirty1 |= 1UL << (i >> 2); else dirty0 |= 1UL << (i >> 2);
         }
     }
-    /* queue runs of dirty columns (adjacent in RAM and VRAM) */
-    for (v = 0; v < 2; v++) {
-        u32 d = v ? dirty1 : dirty0;
-        u8 c = 0;
-        u16 tbase = (b ? T_VIEW1 : T_VIEW0) + v * VIEW_TC * 8;
-        while (d) {
-            u8 n;
-            while (!(d & 1)) { d >>= 1; c++; }
-            n = 0;
-            while (d & 1) { d >>= 1; n++; }
-            vq_vram(buf + (v * VIEW_TC + c) * COLBYTES, (tbase + c * 8) * 32, n * COLBYTES);
-            ncol += n;
-            c += n;
-        }
+}
+
+/* ------------------------------------------------------------------ first-person weapon, hit arrows */
+static void draw_hand(const ViewDef *V)
+{
+    const Player *P = &pl[V->player];
+    const SprImg *w;
+    s16 ox = V->x0, oy = V->y0 + P->bob * 2;
+    u32 scale = ((u32)V->h << 16) / 128;
+    u8 f = P->wframe;
+    if (P->dead) return;
+    if (f) { oy += 2; ox += (rframe.frame & 1); }
+    w = &wpn_tab[P->weapon * 3 + f];
+    /* weapon images are laid out on the MD's 152 x 128 view: keep them centred
+       and bottom-aligned when the view is shorter */
+    if (V->h != 128) {
+        ox += (VIEW_W - (VIEW_W * (s32)scale >> 16)) / 2;
+        oy += V->h - ((128 * (s32)scale) >> 16);
     }
-    return ncol;
+    draw_sprite_1px(w, ox, oy, scale, 0, V->x0, V->y0, V->x0 + VIEW_W, V->y0 + V->h);
+}
+
+extern void hud_tile(s16 x, s16 y, const u8 *tile, u8 opaque);
+
+static void draw_arrows(const ViewDef *V)
+{
+    u8 p = V->player;
+    s16 x, y;
+    const u8 *t;
+    if (!hit_t[p] || pl[p].dead || (hit_t[p] & 4) == 0) return;
+    switch (hit_dir[p]) {
+    case HIT_LEFT:  x = 2; y = (V->h >> 1) - 8; t = arrow_tiles; break;
+    case HIT_RIGHT: x = VIEW_W - 18; y = (V->h >> 1) - 8; t = arrow_tiles + 4 * 64; break;
+    case HIT_FRONT: x = 68; y = 2; t = arrow_tiles + 8 * 64; break;
+    default:        x = 68; y = V->h - 18; t = arrow_tiles + 12 * 64; break;
+    }
+    x += V->x0; y += V->y0;
+    /* 2 x 2 hardware-sprite order: column-major */
+    hud_tile(x, y, t, 0);
+    hud_tile(x, y + 8, t + 64, 0);
+    hud_tile(x + 8, y, t + 128, 0);
+    hud_tile(x + 8, y + 8, t + 192, 0);
+}
+
+/* ------------------------------------------------------------------ one view */
+void render_view(u8 v)
+{
+    const ViewDef *V = &rframe.v[v];
+    const Player *P = &pl[V->player];
+    s32 posx = (s32)P->x << 8, posy = (s32)P->y << 8;
+    s32 dirx = (s32)sin14[(P->a + 256) & 1023] * 4, diry = (s32)sin14[P->a & 1023] * 4;
+    int i;
+    cast_and_draw_walls(v, V, posx, posy, dirx, diry);
+    draw_planes(v, V, posx, posy, dirx, diry, P->a);
+    collect(v, V);
+    for (i = 0; i < nvis[v]; i++) {
+#ifdef RENDER_DEBUG
+        if (v == 0 && rframe.frame == RENDER_DEBUG)
+            fprintf(stderr, "vis %d: spr %d w %d h %d cx %d bot %d depth %x scale %x\n", i,
+                    (int)(vis[v][i].img - spr_tab), vis[v][i].img->w, vis[v][i].img->h, vis[v][i].cx, vis[v][i].bot,
+                    (unsigned)vis[v][i].depth, (unsigned)vis[v][i].scale);
+#endif
+        draw_vis(v, V, &vis[v][i]);
+    }
+    draw_hand(V);
+    draw_arrows(V);
 }

@@ -1,0 +1,4 @@
+obj/
+tests/out/
+tests/emu/
+tests/harness

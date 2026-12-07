@@ -1,0 +1,19 @@
+diff --git a/platform/libretro/libretro.c b/platform/libretro/libretro.c
+index 207350d..5fca6c3 100644
+--- a/platform/libretro/libretro.c
++++ b/platform/libretro/libretro.c
+@@ -2686,3 +2686,14 @@ void retro_deinit(void)
+ 
+    libretro_supports_bitmasks = false;
+ }
++
++/* --- test hooks for headless harnesses (not part of the libretro API) --- */
++RETRO_API unsigned short pd_get_comm(unsigned i)
++{
++   return Pico32x.regs[(0x20 + 2 * (i & 7)) / 2];
++}
++RETRO_API void *pd_get_sdram(unsigned *size)
++{
++   if (size) *size = sizeof(Pico32xMem->sdram);
++   return Pico32xMem ? Pico32xMem->sdram : NULL;
++}

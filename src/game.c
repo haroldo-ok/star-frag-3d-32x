@@ -1,14 +1,20 @@
-/* game.c - deathmatch rules: two players, Brutal Doom weapons, projectiles,
- * items, frags (ported from the Master System version, with 11 weapons) */
+/* game.c - deathmatch rules: Brutal Doom weapons, projectiles, items and frags.
+ *
+ * Ported from the Mega Drive edition and generalised from two players to up
+ * to four.  The arithmetic is unchanged (8.8 positions, 1/1024 turns), so the
+ * weapons, movement and pickups feel exactly as they do there.  Hardware-free:
+ * tests/host_game.c runs it on the desktop. */
 #include "game.h"
 
 u8 map[1024];
 Obj objs[MAXOBJ];
-Player pl[2];
+Player pl[MAXPL];
+u8 nplayers = 2;
 u8 level, frag_limit = 10, game_result;
-u8 shield[2], hit_t[2], hit_dir[2];
+u8 shield[MAXPL], hit_t[MAXPL], hit_dir[MAXPL];
 u16 time_left;
 u8 time_limit, sudden_death, bot_skill = 1;
+u8 pad_held[MAXPL], pad_press[MAXPL];
 static u16 dmg_sx, dmg_sy;
 static u8 dmg_explosive;
 #define SHIELD_TICKS 90
@@ -83,13 +89,37 @@ u8 los(u16 x0, u16 y0, u16 x1, u16 y1)
     return 1;
 }
 
+/* (dx,dy) 8.8 world offset -> depth ahead and lateral offset (right +), 8.8 */
+void project(u16 a, s16 dx, s16 dy, s16 *depth, s16 *lat)
+{
+    s32 ca = sin14[(a + 256) & 1023], sa = sin14[a & 1023];
+    *depth = (s16)((dx * ca + dy * sa) >> 14);
+    *lat = (s16)((dy * ca - dx * sa) >> 14);
+}
+
+/* distance (8.8) from (x,y) to the first wall along angle a: the MD edition
+ * read this from its z-buffer; here the renderer may be on the other CPU. */
+u16 wall_dist(u16 x, u16 y, u16 a)
+{
+    s16 ca = sin14[(a + 256) & 1023], sa = sin14[a & 1023];
+    u16 d;
+    for (d = 0x20; d < 0x2000; d += 0x20) {
+        u16 px = x + (s16)(((s32)ca * d) >> 14), py = y + (s16)(((s32)sa * d) >> 14);
+        if (cell(px, py)) return d;
+    }
+    return 0x2000;
+}
+
 static u8 blocked(u16 x, u16 y, u16 r)
 {
+    u8 q;
     if (cell(x - r, y - r) || cell(x + r, y - r) || cell(x - r, y + r) || cell(x + r, y + r)) return 1;
-    if (mover < 2) {
-        Player *O = &pl[mover ^ 1];
-        if (!O->dead) {
-            s16 dx = (s16)(x - O->x), dy = (s16)(y - O->y);
+    if (mover < MAXPL) {
+        for (q = 0; q < nplayers; q++) {
+            Player *O = &pl[q];
+            s16 dx, dy;
+            if (q == mover || O->dead) continue;
+            dx = (s16)(x - O->x); dy = (s16)(y - O->y);
             if (dx > -0x90 && dx < 0x90 && dy > -0x90 && dy < 0x90) return 1;
         }
     }
@@ -107,13 +137,23 @@ static u8 try_move(u16 *x, u16 *y, s16 mx, s16 my, u16 r)
 /* ------------------------------------------------------------ level / players */
 static void spawn_player(u8 p, u8 avoid_other)
 {
-    Player *P = &pl[p], *O = &pl[p ^ 1];
-    u8 i, best = 0, k;
+    Player *P = &pl[p];
+    u8 i, best = 0, k, q;
     u16 bd = 0;
     k = rand8() % 6;
     for (i = 0; i < 6; i++, k = k == 5 ? 0 : k + 1) {
         u16 x = ((u16)spawns[k * 2] << 8) | 0x80, y = ((u16)spawns[k * 2 + 1] << 8) | 0x80;
-        u16 d = avoid_other ? approx_dist((s16)(x - O->x), (s16)(y - O->y)) : 0x7FFF - i;
+        u16 d = 0x7FFF - i;
+        if (avoid_other) {
+            /* the spawn spot farthest from the nearest opponent */
+            d = 0xFFFF;
+            for (q = 0; q < nplayers; q++) {
+                u16 e;
+                if (q == p || !pl[q].active) continue;
+                e = approx_dist((s16)(x - pl[q].x), (s16)(y - pl[q].y));
+                if (e < d) d = e;
+            }
+        }
         if (d > bd) { bd = d; best = k; }
     }
     P->x = ((u16)spawns[best * 2] << 8) | 0x80;
@@ -140,13 +180,12 @@ static void spawn_player(u8 p, u8 avoid_other)
     hit_t[p] = 0;
     P->cool = 10; P->wframe = 0; P->bob = 0;
     P->ouch = P->grin = P->attack_t = P->pain_t = 0;
-    P->dirty = D_ALL;
     effect(OT_TFOG, P->x, P->y, 24);
 }
 
 void level_load(u8 lvl)
 {
-    const u8 *m = lvl_maps[lvl], *ob = lvl_objs[lvl], *sp = lvl_spawns[lvl];
+    const u8 *m = arena_tab[lvl].map, *ob = arena_tab[lvl].objs, *sp = arena_tab[lvl].spawns;
     u16 i;
     for (i = 0; i < 1024; i++) map[i] = m[i];
     for (i = 0; i < 12; i++) spawns[i] = sp[i];
@@ -166,27 +205,28 @@ void match_new(void)
 {
     u8 p;
     rng ^= vbl_count;
-    for (p = 0; p < 2; p++) {
+    for (p = 0; p < MAXPL; p++) {
+        pl[p].active = p < nplayers;
         pl[p].frags = 0;
         pl[p].msg = MSG_NONE; pl[p].msg_t = 0;
         pl[p].prev = 0xFF;
         pl[p].anim = 0;
+        pl[p].x = pl[p].y = 0;
+        pl[p].dead = 0;
+        pad_press[p] = 0;
     }
-    pad_press[0] = pad_press[1] = 0;
-    pl[0].x = pl[0].y = pl[1].x = pl[1].y = 0;
-    spawn_player(0, 0);
-    spawn_player(1, 1);
+    for (p = 0; p < nplayers; p++) spawn_player(p, p != 0);
     for (p = 0; p < MAXOBJ; p++) if (objs[p].type == OT_TFOG) objs[p].type = OT_NONE;
     time_left = (u16)time_limit * 3600;
     sudden_death = 0;
     bot_reset();
 }
 
-static void message(u8 p, u8 m)
+static void message(u8 p, u8 m, u8 arg)
 {
     pl[p].msg = m;
+    pl[p].msg_arg = arg;
     pl[p].msg_t = 150;
-    pl[p].dirty |= D_MSG;
 }
 
 /* ------------------------------------------------------------ damage */
@@ -196,7 +236,6 @@ static void kill(u8 q, u8 a)
     Q->dead = 1;
     Q->health = 0;
     Q->gib = dmg_explosive;
-    Q->dirty |= D_HEALTH | D_FACE;
     sfx(dmg_explosive ? SFX_GIB : SFX_DIE, q);
     if (dmg_explosive) {
         effect(OT_BLOOD, Q->x, Q->y, 16);
@@ -205,17 +244,14 @@ static void kill(u8 q, u8 a)
     }
     if (a == q) {
         Q->frags--;
-        message(q, MSG_SUICIDE);
+        message(q, MSG_SUICIDE, q);
     } else {
         pl[a].frags++;
         pl[a].grin = 70;
-        pl[a].dirty |= D_FACE;
-        message(a, MSG_FRAGGED);
-        message(q, MSG_FRAGGEDBY);
+        message(a, MSG_FRAGGED, q);
+        message(q, MSG_FRAGGEDBY, a);
         if ((pl[a].frags >= (s8)frag_limit || sudden_death) && !game_result) game_result = a + 1;
     }
-    pl[0].dirty |= D_FRAGS;
-    pl[1].dirty |= D_FRAGS;
 }
 
 static void damage(u8 q, u8 a, u8 dmg)
@@ -235,12 +271,10 @@ static void damage(u8 q, u8 a, u8 dmg)
         if (save > Q->armor) save = Q->armor;
         Q->armor -= save;
         dmg -= save;
-        Q->dirty |= D_ARMOR;
     }
     Q->health = Q->health > dmg ? Q->health - dmg : 0;
     Q->ouch = 20;
     Q->pain_t = 10;
-    Q->dirty |= D_HEALTH | D_FACE;
     if (Q->health == 0) kill(q, a);
     else sfx(SFX_HURT, q);
 }
@@ -248,7 +282,7 @@ static void damage(u8 q, u8 a, u8 dmg)
 static void explode(Obj *o, u16 radius)
 {
     u8 q;
-    for (q = 0; q < 2; q++) {
+    for (q = 0; q < nplayers; q++) {
         Player *Q = &pl[q];
         u16 d;
         if (Q->dead) continue;
@@ -282,7 +316,6 @@ void select_best_weapon(u8 p)
     if (i == NWEAPONS) i = NWEAPONS - 1;
     if (P->weapon != w_pref[i]) {
         P->weapon = w_pref[i];
-        P->dirty |= D_WEAPON;
         P->cool = 8;
     }
 }
@@ -290,7 +323,7 @@ void select_best_weapon(u8 p)
 static void set_weapon(u8 p, u8 w)
 {
     Player *P = &pl[p];
-    if (P->weapon != w) { P->weapon = w; P->dirty |= D_WEAPON; P->cool = 8; }
+    if (P->weapon != w) { P->weapon = w; P->cool = 8; }
 }
 
 static void next_weapon(u8 p)
@@ -305,37 +338,55 @@ static void next_weapon(u8 p)
     sfx(SFX_SELECT, p);
 }
 
-/* hitscan with pellets: each pellet is an angle offset; hit if the opponent's
-   lateral offset at its depth is within reach (a little auto-aim) */
+/* hitscan with pellets: each pellet is an angle offset; it hits the nearest
+   visible opponent whose lateral offset at its depth is within reach (a little
+   auto-aim, as in the MD edition, which only had one opponent to test) */
 static void hitscan(u8 p, u8 w)
 {
-    Player *P = &pl[p], *Q = &pl[p ^ 1];
-    u16 wall = zbuf[p][NRAYS / 2];
+    Player *P = &pl[p];
+    u16 wall = wall_dist(P->x, P->y, P->a);
     u16 hitd = wall > 0x30 ? wall - 0x30 : 0x10;
     s16 ca = sin8[(P->a + 256) & 1023], sa = sin8[P->a & 1023];
-    u8 hits = 0, k, n = w_pell[w];
-    s16 depth = 0, lat = 0;
-    u8 cansee = 0;
-    if (!Q->dead) {
+    u8 k, n = w_pell[w], q, nc = 0;
+    u8 cq[MAXPL], hits[MAXPL];
+    s16 cdep[MAXPL], clat[MAXPL];
+    u16 nearest = 0xFFFF;
+    for (q = 0; q < nplayers; q++) {
+        Player *Q = &pl[q];
+        s16 depth, lat;
+        u8 j;
+        if (q == p || Q->dead) continue;
         project(P->a, Q->x - P->x, Q->y - P->y, &depth, &lat);
-        cansee = depth > 0x30 && (u16)depth < wall + 0x60 && los(P->x, P->y, Q->x, Q->y);
+        if (!(depth > 0x30 && (u16)depth < wall + 0x60 && los(P->x, P->y, Q->x, Q->y))) continue;
+        /* keep the candidates sorted near to far */
+        for (j = nc; j > 0 && cdep[j - 1] > depth; j--) {
+            cq[j] = cq[j - 1]; cdep[j] = cdep[j - 1]; clat[j] = clat[j - 1];
+        }
+        cq[j] = q; cdep[j] = depth; clat[j] = lat;
+        nc++;
     }
+    for (k = 0; k < nc; k++) hits[k] = 0;
     for (k = 0; k < n; k++) {
         s16 off = w_spread[w] ? (s16)(rand8() % (2 * w_spread[w] + 1)) - w_spread[w] : 0;   /* 1/1024 turns */
-        if (cansee) {
+        u8 j;
+        for (j = 0; j < nc; j++) {
             /* lateral miss at the target's depth: depth * tan(off) ~ depth * off * 6 / 1024 */
-            s16 l = lat - (s16)(((s32)depth * off * 6) >> 10);
+            s16 l = clat[j] - (s16)(((s32)cdep[j] * off * 6) >> 10);
             if (l < 0) l = -l;
-            if ((u16)l < 0x38 + ((u16)depth >> 3)) hits++;
+            if ((u16)l < 0x38 + ((u16)cdep[j] >> 3)) { hits[j]++; break; }
         }
     }
-    if (hits) {
-        u16 dmg = (u16)w_dmg[w] * hits;
-        hitd = depth;
-        dmg_sx = P->x; dmg_sy = P->y;
-        damage(p ^ 1, p, dmg > 255 ? 255 : dmg);
-        effect(OT_BLOOD, Q->x, Q->y, 12);
+    for (k = 0; k < nc; k++) {
+        if (hits[k]) {
+            u16 dmg = (u16)w_dmg[w] * hits[k];
+            Player *Q = &pl[cq[k]];
+            if ((u16)cdep[k] < nearest) nearest = cdep[k];
+            dmg_sx = P->x; dmg_sy = P->y;
+            damage(cq[k], p, dmg > 255 ? 255 : dmg);
+            effect(OT_BLOOD, Q->x, Q->y, 12);
+        }
     }
+    if (nearest != 0xFFFF) hitd = nearest;
     if (w == W_RAIL) {
         u16 d = 0x100;
         u8 m = 0;
@@ -344,7 +395,7 @@ static void hitscan(u8 p, u8 w)
             d += 0x100; m++;
         }
     }
-    if (!hits) {
+    if (nearest == 0xFFFF) {
         effect(OT_PUFF, P->x + (s16)((ca * (s16)(hitd >> 4)) >> 4), P->y + (s16)((sa * (s16)(hitd >> 4)) >> 4), 10);
         if ((rand8() & 3) == 0) sfx(SFX_PUFF, p);
     }
@@ -383,10 +434,9 @@ static void fire(u8 p)
         P->ammo[w] -= w_use[w];
     }
     P->cool = w_cool[w];
-    if (shield[p]) { shield[p] = 0; P->dirty |= D_MSG; }
+    if (shield[p]) shield[p] = 0;
     P->wframe = 1;
     P->attack_t = 8;
-    P->dirty |= D_WEAPON;
     sfx(w_sfx[w], p);
     switch (w) {
     case W_PLASMA:  launch(p, OT_PLASMA, 0x30, 70); break;
@@ -422,7 +472,7 @@ static void projectile_tick(Obj *o)
             o->x = nx; o->y = ny;
         }
         o->anim++;
-        for (q = 0; q < 2; q++) {
+        for (q = 0; q < nplayers; q++) {
             Player *Q = &pl[q];
             s16 dx, dy;
             if (Q->dead || (q == o->owner && o->anim < 12)) continue;
@@ -452,9 +502,9 @@ static void pickup(Player *P, u8 p, Obj *o)
 {
     u8 t = o->type, took = 0;
     if (t == OT_MEDKIT) {
-        if (P->health < 100) { P->health = P->health > 75 ? 100 : P->health + 25; P->dirty |= D_HEALTH | D_FACE; took = 1; }
+        if (P->health < 100) { P->health = P->health > 75 ? 100 : P->health + 25; took = 1; }
     } else if (t == OT_ARMOR) {
-        if (P->armor < 100) { P->armor = P->armor > 50 ? 100 : P->armor + 50; P->dirty |= D_ARMOR; took = 4; }
+        if (P->armor < 100) { P->armor = P->armor > 50 ? 100 : P->armor + 50; took = 4; }
     } else if (t == OT_AMMO) {
         u8 w;
         for (w = 1; w < NWEAPONS; w++)
@@ -463,7 +513,6 @@ static void pickup(Player *P, u8 p, Obj *o)
                 P->ammo[w] = v > w_max[w] ? w_max[w] : v;
                 took = 1;
             }
-        if (took) P->dirty |= D_WEAPON;
     } else if (t <= OT_W_BFG) {
         u8 w = t - OT_W_SHOTGUN + W_SHOTGUN;
         u16 mask = 1 << w;
@@ -473,14 +522,13 @@ static void pickup(Player *P, u8 p, Obj *o)
             if (!(P->owned & mask)) {
                 P->owned |= mask;
                 set_weapon(p, w);
-                message(p, MSG_GOT);
+                message(p, MSG_GOT, w);
             }
-            P->dirty |= D_WEAPON;
             took = 2;
         }
     } else {
         P->power = 1200;
-        message(p, MSG_POWER);
+        message(p, MSG_POWER, 0);
         took = 3;
         sfx(SFX_POWER, p);
     }
@@ -490,7 +538,7 @@ static void pickup(Player *P, u8 p, Obj *o)
     o->timer = t == OT_POWER ? 2400 : (t >= OT_W_SHOTGUN ? 900 : 600);
 }
 
-static u8 pcx[2], pcy[2];
+static u8 pcx[MAXPL], pcy[MAXPL];
 
 static void item_tick(Obj *o)
 {
@@ -501,7 +549,7 @@ static void item_tick(Obj *o)
         return;
     }
     ox = o->x >> 8; oy = o->y >> 8;
-    for (p = 0; p < 2; p++) {
+    for (p = 0; p < nplayers; p++) {
         Player *P;
         s16 dx, dy;
         if ((u8)(pcx[p] - ox + 1) > 2 || (u8)(pcy[p] - oy + 1) > 2) continue;
@@ -530,23 +578,20 @@ static void player_tick(u8 p)
         keys |= press & K_FIRE;
     }
     P->prev = keys;
-    if (P->msg_t) { P->msg_t = dec_sat(P->msg_t, n); if (!P->msg_t) { P->msg = MSG_NONE; P->dirty |= D_MSG; } }
+    P->keys = keys;
+    if (P->msg_t) { P->msg_t = dec_sat(P->msg_t, n); if (!P->msg_t) P->msg = MSG_NONE; }
     P->attack_t = dec_sat(P->attack_t, n);
     P->pain_t = dec_sat(P->pain_t, n);
-    if (P->ouch) { P->ouch = dec_sat(P->ouch, n); if (!P->ouch) P->dirty |= D_FACE; }
-    if (P->grin) { P->grin = dec_sat(P->grin, n); if (!P->grin) P->dirty |= D_FACE; }
-    if (P->power) {
-        u8 before = (u8)(P->power / 60);
-        P->power = P->power > n ? P->power - n : 0;
-        if ((u8)(P->power / 60) != before) P->dirty |= D_MSG;
-    }
+    P->ouch = dec_sat(P->ouch, n);
+    P->grin = dec_sat(P->grin, n);
+    if (P->power) P->power = P->power > n ? P->power - n : 0;
     if (P->dead) {
         u16 d = (u16)P->dead + n;
         P->dead = d > 250 ? 250 : (u8)d;
         if ((P->dead > 45 && (press & K_FIRE)) || P->dead >= 240) {
             spawn_player(p, 1);
             sfx(SFX_RESPAWN, p);
-            message(p, MSG_RESPAWN);
+            message(p, MSG_RESPAWN, 0);
             P->msg_t = 60;
         }
         return;
@@ -595,26 +640,31 @@ void game_tick(u8 n)
     Obj *o;
     tn = n;
     tickno += n;
-    for (i = 0; i < 2; i++) {
-        if (shield[i]) { shield[i] = dec_sat(shield[i], n); if (!shield[i]) pl[i].dirty |= D_MSG; }
+    for (i = 0; i < nplayers; i++) {
+        shield[i] = dec_sat(shield[i], n);
         hit_t[i] = dec_sat(hit_t[i], n);
     }
     if (time_left && !game_result) {
         if (time_left > n) time_left -= n;
         else {
+            /* time up: the single highest score wins, a tie goes to sudden death */
+            s8 best = -128;
+            u8 nbest = 0, who = 0;
             time_left = 0;
-            if (pl[0].frags != pl[1].frags) game_result = pl[0].frags > pl[1].frags ? 1 : 2;
+            for (i = 0; i < nplayers; i++) {
+                if (pl[i].frags > best) { best = pl[i].frags; nbest = 1; who = i; }
+                else if (pl[i].frags == best) nbest++;
+            }
+            if (nbest == 1) game_result = who + 1;
             else {
                 sudden_death = 1;
-                message(0, MSG_SUDDEN);
-                message(1, MSG_SUDDEN);
+                for (i = 0; i < nplayers; i++) message(i, MSG_SUDDEN, 0);
                 sfx(SFX_POWER, 0);
             }
         }
     }
-    player_tick(0);
-    player_tick(1);
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < nplayers; i++) player_tick(i);
+    for (i = 0; i < nplayers; i++) {
         pcx[i] = pl[i].dead ? 0x80 : pl[i].x >> 8;
         pcy[i] = pl[i].dead ? 0x80 : pl[i].y >> 8;
     }

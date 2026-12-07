@@ -1,43 +1,115 @@
-# SGDK project Makefile.
+# ---------------------------------------------------------------------------
+# Star Frag 3D - Sega 32X edition
+# Chilly Willy's Sega devkit (as shipped by viciious/32XDK, GCC 12.1)
 #
-# SGDK's makefile.gen does all the work: it discovers src/**/*.c, res/**/*.res,
-# runs rescomp, compiles for m68k, links, and emits out/rom.bin (the ELF is
-# out/release/rom.out and a symbol map out/release/symbol.txt).
-#
-# Usage:
-#   export GDK=/opt/sgdk          # or wherever SGDK lives (docker image sets this)
-#   make            -> out/rom.bin        (release: -O3 -flto)
-#   make debug      -> out/rom.bin        (-O1 -ggdb, asserts, KDebug/KLog)
-#   make asm        -> release + .lst assembly listings
-#   make clean      -> wipe out/   (do this after changing a shared struct layout
-#                                   or any SGDK header: makefile.gen tracks your
-#                                   own headers but not $GDK/inc, nor headers
-#                                   newly nested inside other headers, and stale
-#                                   objects built against an old layout cause
-#                                   "impossible" crashes)
-#
-# Inject a define for one build (the flag below is appended, not replaced):
-#   make EXTRA_FLAGS=-DSELFTEST
+#   make            rom/starfrag32x.32x
+#   make assets     regenerate src/gen from assets_md/ (python3, Pillow, numpy)
+#   make test       headless PicoDrive tests (tests/run_tests.py)
+#   make host       desktop build of the game + renderer (tests/host_sim.c)
+# ---------------------------------------------------------------------------
+ifdef GENDEV
+ROOTDIR = $(GENDEV)
+else
+ROOTDIR = /opt/toolchains/sega
+endif
 
-GDK ?= /opt/sgdk
+TARGET  ?= starfrag32x
+TITLE   ?= STAR FRAG 3D 32X
+LDSCRIPTSDIR = $(ROOTDIR)/ldscripts
+SRCDIR  = src
+MDDIR   = md
+OBJDIR  = obj
+DISTDIR = rom
 
-# Must be set BEFORE the include: makefile.gen folds EXTRA_FLAGS into
-# DEFAULT_FLAGS with a simply-expanded (:=) assignment, so a later value is
-# silently ignored.
-#
-# -fno-store-merging: GCC (verified on 13.3, -O3 -m68000) merges adjacent byte
-# stores into one word store, e.g. two u8 struct fields at offsets 11 and 12
-# become `move.w ...,11(a0)` — a word access at an ODD address, which is an
-# address error on the 68000. Cheap insurance for every project.
-# `override ... +=` appends even when EXTRA_FLAGS comes from the command line.
-override EXTRA_FLAGS += -fno-store-merging
+SHPREFIX = $(ROOTDIR)/sh-elf/bin/sh-elf-
+SHCC     = $(SHPREFIX)gcc
+SHAS     = $(SHPREFIX)as
+SHOBJC   = $(SHPREFIX)objcopy
+SHSIZE   = $(SHPREFIX)size
+SHLIBPATH = -L$(ROOTDIR)/sh-elf/lib -L$(ROOTDIR)/sh-elf/lib/gcc/sh-elf/12.1.0 -L$(ROOTDIR)/sh-elf/sh-elf/lib
+SHINCPATH = -I$(SRCDIR) -I$(ROOTDIR)/sh-elf/include -I$(ROOTDIR)/sh-elf/sh-elf/include
 
-include $(GDK)/makefile.gen
+SHBASE   = -m2 -mb -c -std=gnu11 -fomit-frame-pointer -ffreestanding -D__MARS__ -DMARS \
+           -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
+           -fno-common -ffunction-sections -fdata-sections
+SHCCFLAGS = $(SHBASE) -O2
+# MMIO pollers and the IRQ-driven mixer: -O1 (as the noudar-32x port does)
+SHHWFLAGS = $(SHBASE) -O1
 
-# Safe to set AFTER the include (used inside the link recipe, expanded late).
-# - SGDK's own lib/libgcc.a is built for the 68000. On Linux, common.mk
-#   defaults to -lgcc, which with Debian/Ubuntu's gcc-m68k-linux-gnu is a
-#   68020+ build: its __divsi3 uses instructions that trap on a 68000.
-# - --build-id=none: Linux-target binutils emit .note.gnu.build-id at address 0,
-#   colliding with the 68000 vector table. Harmless with a real m68k-elf toolchain.
-LIBGCC := $(GDK)/lib/libgcc.a -Wl,--build-id=none
+SHLDFLAGS = -T $(LDSCRIPTSDIR)/mars.ld -Wl,-Map=$(OBJDIR)/output.map -nostdlib -Wl,--gc-sections
+SHASFLAGS = --big
+SHLIBS    = $(SHLIBPATH) -lc -lgcc -lgcc-Os-4-200 -lnosys
+
+MDPREFIX  = $(ROOTDIR)/m68k-elf/bin/m68k-elf-
+MDAS      = $(MDPREFIX)as
+MDLD      = $(MDPREFIX)ld
+MDLDFLAGS = -T $(LDSCRIPTSDIR)/md.ld --oformat binary
+MDASFLAGS = -m68000 --register-prefix-optional
+
+# sh2_crt0.o MUST be first: it carries the ROM header at offset 0
+COBJS = $(OBJDIR)/hw.o $(OBJDIR)/sound.o $(OBJDIR)/render.o $(OBJDIR)/hud.o \
+        $(OBJDIR)/game.o $(OBJDIR)/bot.o $(OBJDIR)/main.o $(OBJDIR)/tables.o \
+        $(OBJDIR)/assets.o $(OBJDIR)/gen_blob.o
+OBJS  = $(OBJDIR)/sh2_crt0.o $(COBJS)
+HDRS  = $(wildcard $(SRCDIR)/*.h) $(SRCDIR)/gen/assets.h
+
+.PHONY: all clean assets check test host
+all: $(DISTDIR)/$(TARGET).32x
+
+$(DISTDIR)/$(TARGET).32x: $(OBJDIR)/$(TARGET).elf | $(DISTDIR)
+	$(SHOBJC) -O binary $< $(OBJDIR)/temp.bin
+	dd if=$(OBJDIR)/temp.bin of=$@ bs=512K conv=sync status=none
+	python3 tools/romfix.py $@ "$(TITLE)"
+	@echo "=== ROM built: $@ ($$(stat -c %s $@) bytes) ==="
+
+$(OBJDIR)/$(TARGET).elf: $(OBJS)
+	$(SHCC) $(SHLDFLAGS) $(OBJS) $(SHLIBS) -o $@
+	$(SHSIZE) $@
+	@grep -E '__bss_end|__bss_start' $(OBJDIR)/output.map | head -3 || true
+
+$(OBJDIR)/m68k_crt0.bin: $(MDDIR)/m68k_crt0.s | $(OBJDIR)
+	$(MDAS) $(MDASFLAGS) -o $(OBJDIR)/m68k_crt0.o $<
+	$(MDLD) $(MDLDFLAGS) -o $@ $(OBJDIR)/m68k_crt0.o
+
+$(OBJDIR)/m68k_crt1.bin: $(MDDIR)/m68k_crt1.s | $(OBJDIR)
+	$(MDAS) $(MDASFLAGS) -o $(OBJDIR)/m68k_crt1.o $<
+	$(MDLD) $(MDLDFLAGS) -o $@ $(OBJDIR)/m68k_crt1.o
+
+$(OBJDIR)/sh2_crt0.o: $(SRCDIR)/sh2_crt0.s $(OBJDIR)/m68k_crt0.bin $(OBJDIR)/m68k_crt1.bin | $(OBJDIR)
+	$(SHAS) $(SHASFLAGS) -I$(OBJDIR) $(SHINCPATH) $< -o $@
+
+$(OBJDIR)/gen_blob.o: $(SRCDIR)/gen_blob.s $(SRCDIR)/gen/blob.bin | $(OBJDIR)
+	$(SHAS) $(SHASFLAGS) $< -o $@
+
+$(OBJDIR)/assets.o: $(SRCDIR)/gen/assets.c $(HDRS) | $(OBJDIR)
+	$(SHCC) $(SHHWFLAGS) $(SHINCPATH) $< -o $@
+
+$(OBJDIR)/hw.o: $(SRCDIR)/hw.c $(HDRS) | $(OBJDIR)
+	$(SHCC) $(SHHWFLAGS) $(SHINCPATH) $< -o $@
+
+$(OBJDIR)/sound.o: $(SRCDIR)/sound.c $(HDRS) | $(OBJDIR)
+	$(SHCC) $(SHHWFLAGS) $(SHINCPATH) $< -o $@
+
+$(OBJDIR)/%.o: $(SRCDIR)/%.c $(HDRS) | $(OBJDIR)
+	$(SHCC) $(SHCCFLAGS) $(SHINCPATH) $< -o $@
+
+assets:
+	python3 tools/build_assets.py
+
+$(OBJDIR) $(DISTDIR):
+	mkdir -p $@
+
+clean:
+	rm -rf $(OBJDIR) $(DISTDIR)/$(TARGET).32x
+
+check: all
+	python3 tests/verify_rom.py $(DISTDIR)/$(TARGET).32x $(OBJDIR)/$(TARGET).elf --title "STAR FRAG" \
+	    --marker "MATCH SETUP" --marker "SUDDEN DEATH" --marker "SF32XBLB"
+
+test: check
+	python3 tests/run_tests.py
+
+host:
+	gcc -O1 -g -fsanitize=address,undefined -I$(SRCDIR) -Itests/host tests/host_sim.c \
+	    $(SRCDIR)/game.c $(SRCDIR)/bot.c $(SRCDIR)/render.c $(SRCDIR)/hud.c $(SRCDIR)/tables.c \
+	    $(SRCDIR)/gen/assets.c -o $(OBJDIR)/host_sim
