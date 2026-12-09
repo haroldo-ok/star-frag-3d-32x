@@ -145,8 +145,8 @@ PATCHES = {
                     (1, 2, 36, 0, 18, 0, 4, 1, 2, 6), (3, 1, 4, 0, 14, 0, 2, 1, 1, 6)]),
  'brass': (4, 5, [(0, 1, 22, 0, 24, 0, 6, 2, 2, 7), (0, 1, 0, 0, 22, 0, 5, 2, 2, 8),
                   (1, 1, 28, 0, 26, 0, 6, 2, 2, 7), (3, 1, 3, 0, 22, 0, 5, 2, 2, 8)]),
- 'lead':  (4, 6, [(0, 2, 30, 0, 31, 0, 5, 2, 2, 7), (0, 1, 2, 0, 31, 0, 4, 1, 1, 8),
-                  (1, 1, 26, 0, 31, 0, 5, 2, 2, 7), (3, 2, 10, 0, 31, 0, 4, 1, 1, 8)]),
+ 'lead':  (4, 5, [(0, 1, 34, 0, 31, 0, 5, 2, 2, 7), (0, 1, 4, 0, 28, 0, 4, 1, 1, 7),
+                  (1, 1, 32, 0, 31, 0, 5, 2, 2, 7), (3, 1, 8, 0, 28, 0, 4, 1, 1, 7)]),
  'organ': (7, 0, [(0, 1, 6, 0, 31, 0, 0, 0, 0, 8), (0, 2, 12, 0, 31, 0, 0, 0, 0, 8),
                   (0, 4, 18, 0, 31, 0, 0, 0, 0, 8), (0, 8, 26, 0, 31, 0, 0, 0, 0, 8)]),
  'piano': (4, 2, [(0, 1, 32, 1, 31, 0, 9, 3, 4, 7), (0, 1, 2, 1, 31, 0, 7, 3, 5, 8),
@@ -346,8 +346,8 @@ class Synth:
 
     def noise(self, kind):
         # hats: white noise, highest fixed rate; open hats ring longer
-        self.v.psg(0xE4)
-        self.noise_vol = 3 if kind != 'ride' else 5
+        self.v.psg(0xE5)
+        self.noise_vol = 7 if kind != 'ride' else 8
         self.noise_dec = {'closed': 4, 'open': 1, 'ride': 2}[kind]
         self.v.psg(0xF0 | self.noise_vol)
 
@@ -366,9 +366,10 @@ class Synth:
 # ---------------------------------------------------------------- arranger: note events -> synth
 class Arranger:
     """events: (time_s, kind, chan, note, vel, prog); allocates voices per frame"""
-    def __init__(self, vgm, synth, bass_chans=()):
+    def __init__(self, vgm, synth, bass_chans=(), psg_chans=()):
         self.v, self.s = vgm, synth
         self.bass_chans = set(bass_chans)
+        self.psg_chans = set(psg_chans)
 
     def run(self, events, length_s, loop_at=0.0):
         s = self.s
@@ -379,7 +380,7 @@ class Arranger:
         active_psg = [None] * 3
         start_age = [0] * 8
         for fr in range(frames):
-            if fr == int(loop_at * 60):
+            if loop_at is not None and fr == int(loop_at * 60):
                 self.v.mark_loop()
             t1 = (fr + 1) / 60.0
             drum_hit = None
@@ -404,6 +405,12 @@ class Arranger:
                             s.psg_off(k); active_psg[k] = None; s.psg_note[k] = None
                     continue
                 name = patch_for(prog)
+                if ch in self.psg_chans:
+                    freep = [k for k in range(3) if active_psg[k] is None]
+                    k = freep[0] if freep else min(range(3), key=lambda k: start_age[5 + k])
+                    active_psg[k] = (ch, note); s.psg_note[k] = note; start_age[5 + k] = fr
+                    s.psg_on(k, note, vel)
+                    continue
                 is_bass = ch in self.bass_chans or name == 'bass'
                 # FM voice: bass prefers voice 0, others voices 1..4
                 cands = [0] if is_bass else [1, 2, 3, 4]
@@ -475,6 +482,62 @@ def midi_events(path, max_s):
                 ev.append((t, 'off', msg.channel, msg.note, 0, 0))
     return ev, min(max_s, t)
 
+def mus_events(path, max_s):
+    """Doom MUS lump -> the same event list as midi_events (140 ticks/s)"""
+    d = open(path, 'rb').read()
+    assert d[:4] == b'MUS\x1a'
+    slen, sstart = struct.unpack_from('<HH', d, 4)
+    p = sstart
+    t = 0.0
+    prog = [0] * 16
+    vol = [100] * 16
+    lastvel = [100] * 16
+    ev = []
+    while p < len(d):
+        b = d[p]; p += 1
+        last, typ, mch = b >> 7, (b >> 4) & 7, b & 15
+        ch = 9 if mch == 15 else (mch + 1 if mch >= 9 else mch)
+        if typ == 0:
+            n = d[p] & 127; p += 1
+            if ch != 9:
+                ev.append((t, 'off', ch, n, 0, 0))
+        elif typ == 1:
+            n = d[p]; p += 1
+            if n & 128:
+                lastvel[ch] = d[p] & 127; p += 1
+            n &= 127
+            v = int(lastvel[ch] * vol[ch] / 127)
+            if lastvel[ch]:
+                if ch == 9: ev.append((t, 'drum', 9, n, v, 0))
+                else: ev.append((t, 'on', ch, n, max(40, v), prog[ch]))
+            elif ch != 9:
+                ev.append((t, 'off', ch, n, 0, 0))
+        elif typ == 2 or typ == 3:
+            p += 1
+        elif typ == 4:
+            c, v = d[p], d[p + 1]; p += 2
+            if c == 0: prog[ch] = v
+            elif c == 3: vol[ch] = v
+        elif typ == 6:
+            break
+        else:
+            p += 1
+        if last:
+            delay = 0
+            while True:
+                x = d[p]; p += 1
+                delay = delay * 128 + (x & 127)
+                if not x & 128: break
+            t += delay / 140.0
+            if t > max_s:
+                break
+    return ev, min(max_s, t)
+
+def song_events(path, max_s):
+    if open(path, 'rb').read(4) == b'MUS\x1a':
+        return mus_events(path, max_s)
+    return midi_events(path, max_s)
+
 def bass_channels(ev):
     """channels whose average pitch is low -> the dedicated bass voice"""
     acc = {}
@@ -492,14 +555,17 @@ def midi_note(tok):
     n, o = tok[:-1], int(tok[-1])
     return 12 * (o + 1) + NOTE_NAMES[n]
 
-SF_SONGS = {   # melody, bass, seconds per unit, repeats
+SF_SONGS = {   # melody, bass, seconds per unit, arrangement (one entry per pass of the phrase)
  'title': (
   "E4:2 B4:2 E5:2 D5:1 B4:1 A4:2 B4:2 G4:4 "
   "E4:2 B4:2 E5:2 F#5:1 G5:1 F#5:2 D5:2 B4:4 "
   "C5:2 E5:2 G5:2 F#5:1 E5:1 D5:2 B4:2 A4:4 "
   "G4:2 A4:2 B4:2 D5:2 E5:6 R:2",
   "E2:2 E3:2 E2:2 E3:2 C3:2 C3:2 D3:2 D3:2 E2:2 E3:2 E2:2 E3:2 B2:2 B2:2 D3:2 D3:2 "
-  "C3:2 C3:2 C3:2 C3:2 D3:2 D3:2 D3:2 D3:2 E2:2 E3:2 B2:2 D3:2 E2:4 E3:4", 9 / 60.0, 4),
+  "C3:2 C3:2 C3:2 C3:2 D3:2 D3:2 D3:2 D3:2 E2:2 E3:2 B2:2 D3:2 E2:4 E3:4", 10 / 60.0,
+  # pad: strings play the melody 2 octaves down; lead: brass 1 octave down; harm: PSG a fourth under the lead
+  [dict(pad=1, drums=0), dict(pad=1, lead=1, drums=1), dict(lead=1, harm=1, drums=2),
+   dict(pad=1, arp=1, drums=1), dict(pad=1, lead=1, harm=1, drums=2)]),
  'arena': (
   "A4:1 R:1 A4:1 C5:1 R:1 A4:1 D5:1 E5:1 R:2 E5:1 G5:1 E5:1 D5:1 C5:2 "
   "A4:1 R:1 A4:1 C5:1 R:1 A4:1 D5:1 E5:1 R:2 G5:1 F5:1 E5:1 D5:1 E5:2 "
@@ -508,66 +574,108 @@ SF_SONGS = {   # melody, bass, seconds per unit, repeats
   "A2:1 A2:1 A3:1 A2:1 A2:1 A3:1 G2:1 G3:1 A2:1 A2:1 A3:1 A2:1 C3:1 C3:1 D3:1 E3:1 "
   "A2:1 A2:1 A3:1 A2:1 A2:1 A3:1 G2:1 G3:1 A2:1 A2:1 A3:1 A2:1 E3:1 D3:1 C3:1 B2:1 "
   "F2:1 F2:1 F3:1 F2:1 F2:1 F3:1 G2:1 G3:1 C3:1 C3:1 C4:1 C3:1 G2:1 G2:1 G3:1 G2:1 "
-  "F2:1 F2:1 F3:1 F2:1 G2:1 G2:1 G3:1 G2:1 E2:1 E2:1 E3:1 E2:1 E2:1 G#2:1 B2:1 E3:1", 7 / 60.0, 4),
- 'win': ("E5:1 G5:1 B5:1 E6:3 D6:1 E6:6 R:8", "E3:3 B3:3 E4:6 R:8", 6 / 60.0, 1),
+  "F2:1 F2:1 F3:1 F2:1 G2:1 G2:1 G3:1 G2:1 E2:1 E2:1 E3:1 E2:1 E2:1 G#2:1 B2:1 E3:1", 8 / 60.0,
+  [dict(drums=1), dict(lead=1, drums=2), dict(lead=1, harm=1, drums=2),
+   dict(arp=1, pad=1, drums=1), dict(lead=1, pad=1, drums=2), dict(lead=1, harm=1, drums=2)]),
+ 'win': ("E5:1 G5:1 B5:1 E6:3 D6:1 E6:6 R:8", "E3:3 B3:3 E4:6 R:8", 6 / 60.0, [dict(lead=1)]),
 }
+# melody instruments: title = brass, arena = distortion guitar (both an octave lower than the
+# Master System original); the old "PSG an octave above the melody" layer is gone (it was shrill)
+LEAD_PROG = {'title': 61, 'arena': 30, 'win': 61}
 
 def sf_events(key):
-    mel, bas, unit, reps = SF_SONGS[key]
+    mel, bas, unit, arr = SF_SONGS[key]
     ev = []
-    def add(text, ch, prog, octave=0, vel=110, stacc=1.0):
-        t = 0.0
-        for _ in range(reps):
-            for tok in text.split():
-                nt, ln = tok.split(':')
-                d = int(ln) * unit
-                if nt != 'R':
-                    n = midi_note(nt) + octave
-                    ev.append((t, 'on', ch, n, vel, prog))
-                    ev.append((t + d * stacc - 0.001, 'off', ch, n, 0, 0))
-                t += d
-        return t
-    total = add(mel, 0, 81 if key != 'title' else 62)          # lead / brass
-    add(mel, 1, 49, octave=-12, vel=80)                          # strings an octave below
-    add(bas, 2, 33, vel=120, stacc=0.9)                          # bass
-    add(mel, 3, 80, octave=12, vel=70, stacc=0.5)                # PSG sparkle (high, short)
-    # drums: kick on beats, snare on backbeats, hats on every unit
-    beat = unit * (2 if key == 'title' else 2)
-    t = 0.0
-    k = 0
-    while t < total - 0.01 and key != 'win':
-        ev.append((t, 'drum', 9, 36 if k % 4 in (0, 2) and k % 8 != 6 else 38 if k % 4 in (1, 3) else 36, 100, 0))
-        ev.append((t + beat / 2, 'drum', 9, 42, 80, 0))
-        if k % 16 == 0:
-            ev.append((t + 0.017, 'drum', 9, 49, 100, 0))
-        t += beat
-        k += 1
+    def phrase_len(text):
+        return sum(int(tok.split(':')[1]) for tok in text.split()) * unit
+    plen = phrase_len(mel)
+    def add(text, ch, prog, octave, vel, stacc, sec):
+        t = sec * plen
+        for tok in text.split():
+            nt, ln = tok.split(':')
+            d = int(ln) * unit
+            if nt != 'R':
+                n = midi_note(nt) + octave
+                ev.append((t, 'on', ch, n, vel, prog))
+                ev.append((t + d * stacc - 0.001, 'off', ch, n, 0, 0))
+            t += d
+    def arp(sec):
+        # PSG broken chord on the bass note (root, fifth, octave), quiet
+        t = sec * plen
+        for tok in bas.split():
+            nt, ln = tok.split(':')
+            d = int(ln) * unit
+            if nt != 'R':
+                r = midi_note(nt) % 12 + 48
+                k = 0
+                tt = t
+                while tt < t + d - 0.01:
+                    n = r + (0, 7, 12, 7)[k % 4]
+                    ev.append((tt, 'on', 3, n, 55, 81))
+                    ev.append((tt + unit * 0.45, 'off', 3, n, 0, 0))
+                    tt += unit / 2
+                    k += 1
+            t += d
+    lead_oct = -12
+    for sec, a in enumerate(arr):
+        add(bas, 2, 33, 0, 115, 0.9, sec)
+        if a.get('lead'):
+            add(mel, 0, LEAD_PROG[key], lead_oct, 100, 0.95, sec)
+        if a.get('pad'):
+            add(mel, 1, 49, lead_oct - 12, 70, 1.0, sec)
+        if a.get('harm'):
+            add(mel, 3, 81, lead_oct - 5, 50, 0.8, sec)       # PSG, a fourth below the lead
+        if a.get('arp'):
+            arp(sec)
+        lvl = a.get('drums', 0)
+        if key == 'win' or not lvl:
+            continue
+        beat = unit * 2
+        t = sec * plen
+        k = 0
+        while t < (sec + 1) * plen - 0.01:
+            if lvl == 2:
+                ev.append((t, 'drum', 9, 38 if k % 2 else 36, 100, 0))
+            elif k % 2 == 0:
+                ev.append((t, 'drum', 9, 36, 90, 0))
+            ev.append((t + beat / 2, 'drum', 9, 42, 70, 0))
+            if k == 0 and lvl == 2:
+                ev.append((t + 0.017, 'drum', 9, 49, 100, 0))
+            t += beat
+            k += 1
+    total = len(arr) * plen
     if key == 'win':
         ev.append((0.0, 'drum', 9, 49, 100, 0))
         ev.append((unit * 6, 'drum', 9, 36, 100, 0))
         ev.append((unit * 6 + 0.034, 'drum', 9, 49, 100, 0))
     return ev, total
 
-MUSIC = [  # name, source
-    ('title', 'sf:title'), ('win', 'sf:win'), ('arena', 'sf:arena'),
-    ('dm05', 'Music/D_DM05'), ('dm06', 'Music/D_DM06'), ('dm07', 'Music/D_DM07'), ('dm10', 'Music/D_DM10'),
+MUSIC = [  # name, source, max seconds  (all Brutal Doom; D_DM08 is a Doom MUS lump)
+    ('title', 'Music/D_DM08', 150), ('win', 'Music/D_DM07', 9),
+    ('dm05', 'Music/D_DM05', 150), ('dm06', 'Music/D_DM06', 150), ('dm07', 'Music/D_DM07', 150),
+    ('dm10', 'Music/D_DM10', 150),
 ]
 MAX_SONG_S = 150
 
 def gen_music():
     os.makedirs(os.path.join(RES, 'music'), exist_ok=True)
     res = ''
-    for name, srcp in MUSIC:
+    for name, srcp, maxs in MUSIC:
         v, s = setup_song()
         if srcp.startswith('sf:'):
             ev, length = sf_events(srcp[3:])
             bass = [2]
+            psgc = [3]
         else:
-            ev, length = midi_events(os.path.join(BD, srcp), MAX_SONG_S)
+            ev, length = song_events(os.path.join(BD, srcp), maxs)
             bass = bass_channels(ev)
-        if name == 'win':
-            length += 0.5
-        Arranger(v, s, bass).run(ev, length, 0.0)
+            psgc = []
+        if name == 'win':      # end the excerpt cleanly: release everything at the cut
+            ev = [e for e in ev if e[0] < length - 0.4]
+            for ch in range(16):
+                for n in range(128):
+                    ev.append((length - 0.4, 'off', ch, n, 0, 0))
+        Arranger(v, s, bass, psgc).run(ev, length, None if name == 'win' else 0.0)
         v.save(os.path.join(RES, 'music', name + '.vgm'))
         res += 'XGM2 mus_%s "music/%s.vgm"\n' % (name, name)
     return res

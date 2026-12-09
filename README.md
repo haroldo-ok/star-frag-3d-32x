@@ -40,8 +40,9 @@ Left/Right on pad 2 makes player 2 a human and changes player 2's skin.
 - **Sound:** SGDK's XGM2 driver.
   - The music is FM (5 channels) plus PSG (3 tones and noise hi-hats) plus DAC-sampled drums (kick,
     snare, tom and crash).
-  - The tracks are the three Star Frag themes, re-orchestrated, and four Brutal Doom deathmatch MIDIs
-    (D_DM05, 06, 07 and 10).
+  - All music is from Brutal Doom: deathmatch tracks D_DM05, 06, 07 and 10 (MIDI) and D_DM08
+    (Doom MUS format, converted by the generator). D_DM08 is also the title theme, and a 9-second
+    excerpt of D_DM07 is the victory jingle, played once.
   - The sound effects are 25 digitized Brutal Doom sounds at 13.3 kHz, with one PCM channel for
     each player.
 - **Arenas:** there are 10 instead of 4. The four originals are Outpost Alpha, Reactor Core, Cargo
@@ -93,7 +94,7 @@ playthrough and frame checks), `bash tests/fps.sh` (frame rate).
 
 - **Original game:** Star Frag 3D for the Master System by haroldo-ok, built on the Splat Trooper 3D
   engine design.
-- **Weapons, wall textures, item sprites, sound effects and four music tracks:** Brutal Doom v21 by
+- **Weapons, wall textures, item sprites, sound effects and all music tracks:** Brutal Doom v21 by
   Sergeant_Mark_IV and contributors.
 - **Player skins and HUD faces:** the 150 Doomguy Skins pack compiled by Doomkid. The pack credits
   the individual skin authors.

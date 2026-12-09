@@ -26,7 +26,6 @@ WAV sfx_empty "sfx/empty.wav" XGM2
 WAV sfx_select "sfx/select.wav" XGM2
 XGM2 mus_title "music/title.vgm"
 XGM2 mus_win "music/win.vgm"
-XGM2 mus_arena "music/arena.vgm"
 XGM2 mus_dm05 "music/dm05.vgm"
 XGM2 mus_dm06 "music/dm06.vgm"
 XGM2 mus_dm07 "music/dm07.vgm"

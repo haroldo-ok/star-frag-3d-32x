@@ -42,6 +42,7 @@ void sfx(u8 id, u8 player)
 void music_play(u8 song)
 {
     SYS_disableInts();
+    XGM2_setLoopNumber(song == MUS_WIN ? 0 : -1);     /* the win jingle plays once */
     XGM2_play(mus_data[song]);
     SYS_enableInts();
 }
