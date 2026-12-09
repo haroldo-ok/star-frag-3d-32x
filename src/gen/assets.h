@@ -12,7 +12,7 @@ extern const unsigned char * const radar_tiles;
 #define SKY_W 512
 #define SKY_H 96
 enum { SFX_NONE, SFX_PISTOL, SFX_SHOTGUN, SFX_SSG, SFX_RIFLE, SFX_MINIGUN, SFX_GREN, SFX_ROCKET, SFX_PLASMA, SFX_FLAME, SFX_RAIL, SFX_BFG, SFX_EXPLODE, SFX_PICK, SFX_WEAPON, SFX_HURT, SFX_DIE, SFX_RESPAWN, SFX_POWER, SFX_MENU, SFX_BOUNCE, SFX_PUFF, SFX_ARMOR, SFX_GIB, SFX_EMPTY, SFX_SELECT, NSFX };
-enum { MUS_TITLE, MUS_WIN, MUS_ARENA, MUS_DM05, MUS_DM06, MUS_DM07, MUS_DM10, NSONGS };
+enum { MUS_TITLE, MUS_WIN, MUS_DM05, MUS_DM06, MUS_DM07, MUS_DM10, NSONGS };
 #define NDRUMS 4
 #define NSKINS 12
 #define NSKINGFX 16
@@ -48,7 +48,6 @@ enum { MUS_TITLE, MUS_WIN, MUS_ARENA, MUS_DM05, MUS_DM06, MUS_DM07, MUS_DM10, NS
 #define G_BLOOD0 27
 #define G_BLOOD1 28
 #define G_MEGA1 29
-<<<<<<< HEAD
 extern const SprImg spr_tab[NSPR], wpn_tab[NWEAPONS * 3];
 extern const unsigned char * const face_tiles[NSKINS];
 extern const unsigned char skin_color[NSKINS];
@@ -58,19 +57,4 @@ extern const ArenaGfx arena_tab[NARENAS];
 extern const char * const level_names[NARENAS], * const skin_names[NSKINS], * const weapon_names[NWEAPONS];
 extern const Pcm sfx_tab[NSFX], drum_tab[NDRUMS];
 extern const unsigned char * const music_tab[NSONGS];
-=======
-#define G_SKIN0 30
-#define NSKINGFX 16
-#define NSKINS 12
-#define NGFX 222
-#define NLEVELS_SZ 13
-#define NPANEL_TILES 8
-#define NTITLE_TILES 539
-#define NWEAPONS 11
-#define WPN_MAXTILES 56
-#define NARENAS 10
-enum { SFX_NONE, SFX_PISTOL, SFX_SHOTGUN, SFX_SSG, SFX_RIFLE, SFX_MINIGUN, SFX_GREN, SFX_ROCKET, SFX_PLASMA, SFX_FLAME, SFX_RAIL, SFX_BFG, SFX_EXPLODE, SFX_PICK, SFX_WEAPON, SFX_HURT, SFX_DIE, SFX_RESPAWN, SFX_POWER, SFX_MENU, SFX_BOUNCE, SFX_PUFF, SFX_ARMOR, SFX_GIB, SFX_EMPTY, SFX_SELECT, NSFX };
-#define NSONGS 6
-enum { MUS_TITLE, MUS_WIN, MUS_DM05, MUS_DM06, MUS_DM07, MUS_DM10 };
->>>>>>> remotes/genesis/main
 #endif

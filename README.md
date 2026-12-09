@@ -47,7 +47,6 @@ libretro. **It has not been run on a real 32X.**
 | Left / Right | turn |
 | A + Left / Right | strafe |
 | B | fire (hold for auto-fire); after being fragged, respawn |
-<<<<<<< HEAD
 | C | next weapon |
 | Start | pause (any human player) |
 
@@ -84,7 +83,9 @@ libretro. **It has not been run on a real 32X.**
 - Reads the pads: the two ports, a Team Player (TH/TR handshake, 3- and 6-button pads) or a 4-Way
   Play.
 - Counts VBlanks.
-- Plays the MD edition's music on the YM2612 and PSG.
+- Plays the MD edition's music on the YM2612 and PSG. All of it is from Brutal Doom: each arena
+  has its own deathmatch track (D_DM05, 06, 07, 08 or 10), D_DM08 is also the title theme, and an
+  excerpt of D_DM07 is the victory jingle, which plays once instead of looping.
   - `tools/build_assets.py` converts each VGM to a frame stream. The songs only wait in whole
     frames, so the player runs one frame per VBlank.
   - The DAC drum hits are sent to the slave SH-2 through COMM4 and mixed through the PWM with the
@@ -109,65 +110,6 @@ libretro. **It has not been run on a real 32X.**
 
 Measured in headless PicoDrive. These are relative figures only: PicoDrive models neither the SH-2
 caches nor SDRAM wait states, so real hardware will be slower.
-=======
-| C (or X / Y / Z) | next weapon |
-| Start | pause |
-
-**Match setup:** Up/Down picks a line, Left/Right changes it, and Start begins the match. Touching
-Left/Right on pad 2 makes player 2 a human and changes player 2's skin.
-
-## What changed from the Master System version
-
-- **Graphics**
-  - 2-px columns instead of 4-px.
-  - Each view is 152 × 128 instead of 128 × 96.
-  - The wall textures come from Brutal Doom, with a 15-colour palette for each arena and lit and
-    dark sides.
-  - The sky and floor use dithered gradients.
-  - Each player skin has its own 15-colour palette, at 13 pre-scaled sizes up to 88 px, with walk,
-    attack, pain and a 4-frame death.
-  - Explosions gib the player with Brutal Doom blood.
-  - The status bar uses big Doom-style numbers.
-  - The title screen has a metal logo with an animated sheen.
-- **Weapons from Brutal Doom:** pistol, shotgun, super shotgun, assault rifle, minigun, grenade
-  launcher, rocket launcher, plasma rifle, flamethrower, railgun and BFG 9000. They use Brutal Doom's
-  first-person sprites, pickup sprites and firing sounds.
-- **Sound:** SGDK's XGM2 driver.
-  - The music is FM (5 channels) plus PSG (3 tones and noise hi-hats) plus DAC-sampled drums (kick,
-    snare, tom and crash).
-  - All music is from Brutal Doom: deathmatch tracks D_DM05, 06, 07 and 10 (MIDI) and D_DM08
-    (Doom MUS format, converted by the generator). D_DM08 is also the title theme, and a 9-second
-    excerpt of D_DM07 is the victory jingle, played once.
-  - The sound effects are 25 digitized Brutal Doom sounds at 13.3 kHz, with one PCM channel for
-    each player.
-- **Arenas:** there are 10 instead of 4. The four originals are Outpost Alpha, Reactor Core, Cargo
-  Bay and Force Dome. The six new ones are Toxic Refinery, Hell Gate, Bunker 9, Rust Yard, Jungle
-  Post and White Lab.
-- **Skins:** there are 12 instead of 6. The 6 originals are joined by Slayer, Cowboy, Snake, Santa,
-  Frost and Punk, all from the 150 Doomguy Skins pack, each with its own HUD face.
-
-## How it works (short)
-
-- **Two ray-cast views, mirrored walls.** Wall textures are symmetric about the horizon, so only the
-  top 64 rows of each view are drawn. Plane A shows the bottom half with the same tiles V-flipped.
-  - The views are drawn into a column-major RAM tile buffer by compiled 68000 scalers
-    (`src/gen/scalers.s`).
-  - Odd rays are interpolated where both neighbours hit the same wall face.
-- **Double buffering.** There are two RAM buffers and two VRAM banks, with one plane-A name table
-  for each bank.
-  - Only the changed tile columns are uploaded.
-  - All VDP traffic goes through a job ring that is DMAed in VBlank within a byte budget
-    (`src/vdpq.c`).
-  - A FLIP job switches plane A and uploads the matching sprite table, so a frame is shown only after
-    all of its tiles have arrived.
-- **Pre-scaled hardware sprites.** Each graphic is stored as 8-px tile strips at 13 sizes.
-  - A strip is hidden when the wall at its centre ray is nearer.
-  - Tiles come from a VRAM cache shared by both views.
-  - The HUD and divider sit on high-priority plane B, so sprites never leak into the other view.
-- **Game time is independent of frame rate,** as on the Master System.
-
-Measured frame rate in the headless emulator (NTSC):
->>>>>>> remotes/genesis/main
 
 | situation | frames per second |
 |---|---|
@@ -227,14 +169,8 @@ errors.
 
 ## Credits
 
-<<<<<<< HEAD
 - **Original game:** Star Frag 3D (Master System) and its Mega Drive edition by haroldo-ok.
-- **Weapons, wall textures, item sprites, sound effects and four music tracks:** Brutal Doom v21 by
-=======
-- **Original game:** Star Frag 3D for the Master System by haroldo-ok, built on the Splat Trooper 3D
-  engine design.
 - **Weapons, wall textures, item sprites, sound effects and all music tracks:** Brutal Doom v21 by
->>>>>>> remotes/genesis/main
   Sergeant_Mark_IV and contributors.
 - **Player skins and HUD faces:** the 150 Doomguy Skins pack compiled by Doomkid. The pack credits
   the individual skin authors.

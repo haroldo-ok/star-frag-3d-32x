@@ -339,13 +339,8 @@ static void do_pause(void)
         clear_press();
     }
     clear_press();
-<<<<<<< HEAD
     hud_pause(0);
-    music_play(arena_song[level % 5]);
-=======
-    hud_row_text(17, "      ");
     music_play(arena_song[level]);
->>>>>>> remotes/genesis/main
     game_state = s;
 }
 
@@ -360,20 +355,13 @@ static void play_match(void)
         pl[p].cpu = p == 0 ? 0 : opt_cpu[p];
     }
     match_new();
-<<<<<<< HEAD
     render_level(level);
     setup_views();
     hud_game_begin();
     game_state = ST_PLAY;
-    music_play(arena_song[level % 5]);
+    music_play(arena_song[level]);
     clear_press();
     last = hw_ticks();
-=======
-    game_screen();
-    game_state = 2;
-    music_play(arena_song[level]);
-    last = vbl_count;
->>>>>>> remotes/genesis/main
     for (;;) {
         u16 now;
         hw_read_pads();

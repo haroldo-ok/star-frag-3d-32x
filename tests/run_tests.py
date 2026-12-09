@@ -263,8 +263,9 @@ def t_match_end():
     start_match(s); s.snap('play')
     s.wait(3 * 3600 + 400); s.snap('results')
     s.wait(100); s.snap('results2')
+    s.wait(900); s.snap('results3')          # the victory jingle (~9 s) has finished
     s.tap(0, 'start'); s.wait(60); s.snap('menu_again')
-    d, b = run('match_end', s)
+    d, b = run('match_end', s, audio=True)
     r = b['results']
     check(r['state'] == ST_RESULTS, 'the match ends on time and shows the results (state %d)' % r['state'])
     check(r['result'] >= 1, 'a winner is declared (P%d, frags %s)' % (r['result'], r['frags']))
@@ -272,6 +273,16 @@ def t_match_end():
     check(lit > 0.5 and cols > 8, 'results screen drawn')
     check(diff(os.path.join(d, 'results.ppm'), os.path.join(d, 'results2.ppm')) > 0.001, 'the winner animates')
     check(b['menu_again']['state'] == ST_MENU, 'START returns to the match setup')
+    # audio is s16 stereo at 44.1 kHz with 735 samples per emulated frame
+    raw = open(os.path.join(d, 'audio.raw'), 'rb').read()
+    def rms(f0, f1):
+        seg = raw[f0 * 735 * 4:f1 * 735 * 4]
+        v = struct.unpack('<%dh' % (len(seg) // 2), seg)[::2]
+        return (sum(x * x for x in v) / max(1, len(v))) ** 0.5
+    jr, after = rms(b['results']['emu_frame'], b['results']['emu_frame'] + 240), rms(b['results3']['emu_frame'] - 120, b['results3']['emu_frame'])
+    check(jr > 500 and after < jr / 4, 'the victory jingle plays once, then stops (rms %d -> %d)' % (jr, after))
+    back = rms(b['menu_again']['emu_frame'] - 40, b['menu_again']['emu_frame'])
+    check(back > 500, 'the title theme plays again on the way back to the setup (rms %d)' % back)
 
 SCEN = {
     'match_end': t_match_end,

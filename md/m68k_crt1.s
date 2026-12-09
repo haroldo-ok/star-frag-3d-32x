@@ -403,7 +403,12 @@ music_frame:
         lsl.l   #8,d4
         move.b  d0,d4
         dbra    d6,7b
-        move.l  V_SONGBASE,d5
+        cmpi.l  #0xFFFFFFFF,d4      /* no loop point: the song plays once */
+        bne     10f
+        move.w  #0,V_PLAYING
+        bsr     sound_off
+        bra     8f
+10:     move.l  V_SONGBASE,d5
         add.l   d4,d5
         bra   1b
 8:      move.l  d5,V_SONGPOS
