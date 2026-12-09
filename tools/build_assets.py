@@ -644,7 +644,8 @@ def build_arenas():
 SFX = ['PISTOL', 'SHOTGUN', 'SSG', 'RIFLE', 'MINIGUN', 'GREN', 'ROCKET', 'PLASMA', 'FLAME', 'RAIL', 'BFG',
        'EXPLODE', 'PICK', 'WEAPON', 'HURT', 'DIE', 'RESPAWN', 'POWER', 'MENU', 'BOUNCE', 'PUFF', 'ARMOR',
        'GIB', 'EMPTY', 'SELECT']
-MUSIC = ['title', 'win', 'arena', 'dm05', 'dm06', 'dm07', 'dm10']
+# all Brutal Doom: D_DM08 is the title theme, an excerpt of D_DM07 the (unlooped) victory jingle
+MUSIC = ['title', 'win', 'dm05', 'dm06', 'dm07', 'dm10']
 
 def build_sfx():
     ents = ['{0,0}']
@@ -667,7 +668,8 @@ def convert_vgm(path):
          0x50 v                PSG write
          0x95 id               DAC drum (played by the 32X PWM mixer)
          0x62                  end of frame (one VBlank)
-         0x66                  jump to the loop point (4-byte big-endian offset follows)
+         0x66                  jump to the loop point (4-byte big-endian offset follows;
+                               0xFFFFFFFF: the song has no loop, stop)
        data blocks become drum samples."""
     d = open(path, 'rb').read()
     off = 0x34 + struct.unpack_from('<I', d, 0x34)[0]
@@ -706,7 +708,7 @@ def convert_vgm(path):
             raise ValueError('unexpected wait in %s' % path)
         p += L
     out.append(0x66)
-    out += struct.pack('>I', loop_out)
+    out += struct.pack('>I', loop_out if loopabs is not None else 0xFFFFFFFF)
     return bytes(out), blocks
 
 def build_music():

@@ -32,7 +32,9 @@ static u8 opt_players = 2;
 static u8 time_idx, lim_idx = 1;
 static const u8 limits[] = { 5, 10, 15, 20, 30 };
 static const u8 time_mins[] = { 0, 3, 5, 10 };
-static const u8 arena_song[] = { MUS_ARENA, MUS_DM05, MUS_DM06, MUS_DM07, MUS_DM10 };
+/* one Brutal Doom track per arena (D_DM08 doubles as the title theme) */
+static const u8 arena_song[NARENAS] = { MUS_DM05, MUS_DM06, MUS_DM07, MUS_TITLE, MUS_DM10,
+                                        MUS_DM06, MUS_DM05, MUS_DM10, MUS_TITLE, MUS_DM07 };
 
 static void beacon(void)
 {
@@ -338,7 +340,7 @@ static void do_pause(void)
     }
     clear_press();
     hud_pause(0);
-    music_play(arena_song[level % 5]);
+    music_play(arena_song[level]);
     game_state = s;
 }
 
@@ -357,7 +359,7 @@ static void play_match(void)
     setup_views();
     hud_game_begin();
     game_state = ST_PLAY;
-    music_play(arena_song[level % 5]);
+    music_play(arena_song[level]);
     clear_press();
     last = hw_ticks();
     for (;;) {
@@ -448,6 +450,7 @@ int main(void)
         menu_screen();
         play_match();
         results_screen();
+        music_play(MUS_TITLE);       /* back to the setup screen with the title theme */
     }
     return 0;
 }

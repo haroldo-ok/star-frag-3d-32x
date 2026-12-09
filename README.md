@@ -83,7 +83,9 @@ libretro. **It has not been run on a real 32X.**
 - Reads the pads: the two ports, a Team Player (TH/TR handshake, 3- and 6-button pads) or a 4-Way
   Play.
 - Counts VBlanks.
-- Plays the MD edition's music on the YM2612 and PSG.
+- Plays the MD edition's music on the YM2612 and PSG. All of it is from Brutal Doom: each arena
+  has its own deathmatch track (D_DM05, 06, 07, 08 or 10), D_DM08 is also the title theme, and an
+  excerpt of D_DM07 is the victory jingle, which plays once instead of looping.
   - `tools/build_assets.py` converts each VGM to a frame stream. The songs only wait in whole
     frames, so the player runs one frame per VBlank.
   - The DAC drum hits are sent to the slave SH-2 through COMM4 and mixed through the PWM with the
@@ -168,7 +170,7 @@ errors.
 ## Credits
 
 - **Original game:** Star Frag 3D (Master System) and its Mega Drive edition by haroldo-ok.
-- **Weapons, wall textures, item sprites, sound effects and four music tracks:** Brutal Doom v21 by
+- **Weapons, wall textures, item sprites, sound effects and all music tracks:** Brutal Doom v21 by
   Sergeant_Mark_IV and contributors.
 - **Player skins and HUD faces:** the 150 Doomguy Skins pack compiled by Doomkid. The pack credits
   the individual skin authors.
