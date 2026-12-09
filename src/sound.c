@@ -140,12 +140,19 @@ static void fill(int which)
 
 static void start_dma(int which)
 {
+<<<<<<< HEAD
     (void)SH2_DMA_CHCR1;               /* read TE before clearing it */
     SH2_DMA_CHCR1 = 0;
     SH2_DMA_SAR1 = (uint32_t)UNCACHED(&s_buf[which][0]);
     SH2_DMA_DAR1 = 0x20004034;         /* long write: left + right */
     SH2_DMA_TCR1 = BUF_SAMPLES;
     SH2_DMA_CHCR1 = CHCR1_RUN;
+=======
+    SYS_disableInts();
+    XGM2_setLoopNumber(song == MUS_WIN ? 0 : -1);     /* the win jingle plays once */
+    XGM2_play(mus_data[song]);
+    SYS_enableInts();
+>>>>>>> remotes/genesis/main
 }
 
 /* DMA channel 1 transfer end (called from slav_dma1 in sh2_crt0.s) */
