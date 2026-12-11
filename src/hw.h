@@ -12,6 +12,7 @@ u16 hw_ticks(void);                  /* VBlank counter from the 68000 */
 void hw_wait_tick(void);
 void hw_read_pads(void);             /* updates pad_held / pad_press (game keys) */
 u8 hw_pad_raw(int i);
+u8 hw_is_pal(void);
 u8 hw_input_info(void);              /* bits 0-1 adapter (1 Team Player, 2 4-Way), 4-7 pads present */
 void hw_render_kick(void);           /* slave: draw the odd views of rframe */
 void hw_render_wait(void);

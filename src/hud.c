@@ -43,6 +43,7 @@ void hud_tile(s16 x, s16 y, const u8 *t, u8 opaque)
 
 static int is_view_cell(int tx, int ty)
 {
+    if (layout == LAYOUT_GAME1) return ty < 16 && tx >= 1 && tx <= 38;   /* one 304-px view */
     if (tx == 19 || tx == 20) return 0;
     switch (layout) {
     case LAYOUT_GAME2: return ty < 16;
@@ -71,6 +72,10 @@ static const u8 *bg_tile(int tx, int ty, u8 *tmp)
         if (ty == 27) return panel(3);
         if (tx == 0 || tx == 39) return panel(6 + (tx == 39));
         return panel((tx + ty) & 1);
+    case LAYOUT_GAME1:
+        if (ty < 16) return panel(6 + (tx == 39));
+        /* the HUD below is the two-player one */
+        __attribute__((fallthrough));
     case LAYOUT_GAME2:
         if (tx == 19 || tx == 20) return panel(6 + (tx - 19));
         if (ty == 16) return panel(2);
@@ -339,7 +344,7 @@ static void hud4_static(u8 p)
 void hud_game_begin(void)
 {
     u8 p, q;
-    hud_layout(nplayers == 2 ? LAYOUT_GAME2 : nplayers == 3 ? LAYOUT_GAME3 : LAYOUT_GAME4);
+    hud_layout(vmode ? LAYOUT_GAME1 : nplayers == 2 ? LAYOUT_GAME2 : nplayers == 3 ? LAYOUT_GAME3 : LAYOUT_GAME4);
     for (p = 0; p < MAXPL; p++) {
         cur_face[p] = 0xFF;
         for (q = 0; q < MAXPL; q++) dot_x[p][q] = dot_y[p][q] = -2;

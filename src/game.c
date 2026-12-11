@@ -14,7 +14,13 @@ u8 level, frag_limit = 10, game_result;
 u8 shield[MAXPL], hit_t[MAXPL], hit_dir[MAXPL];
 u16 time_left;
 u8 time_limit, sudden_death, bot_skill = 1;
-u8 pad_held[MAXPL], pad_press[MAXPL];
+u8 pad_held[MAXPL], pad_press[MAXPL], pad_grp[MAXPL];
+u8 rules, weapon_stay, bot_style;
+s8 lives[MAXPL];
+u8 shake[MAXPL];
+u8 flash_t, flash_kind;
+u8 vmode;
+static u8 deaths[MAXPL];
 static u16 dmg_sx, dmg_sy;
 static u8 dmg_explosive;
 #define SHIELD_TICKS 90
@@ -175,6 +181,11 @@ static void spawn_player(u8 p, u8 avoid_other)
     P->health = 100; P->armor = 0;
     P->weapon = W_PISTOL; P->owned = 1;
     for (i = 0; i < NWEAPONS; i++) P->ammo[i] = 0;
+    if (rules == R_INSTAGIB) { P->weapon = W_RAIL; P->owned = 1 << W_RAIL; P->ammo[W_RAIL] = 99; }
+#ifdef TESTARMS
+    P->owned = 0x7FF;
+    for (i = 1; i < NWEAPONS; i++) P->ammo[i] = 50;
+#endif
     P->power = 0; P->dead = 0; P->gib = 0;
     shield[p] = SHIELD_TICKS;
     hit_t[p] = 0;
@@ -191,7 +202,11 @@ void level_load(u8 lvl)
     for (i = 0; i < 12; i++) spawns[i] = sp[i];
     for (i = 0; i < MAXOBJ; i++) objs[i].type = OT_NONE;
     while (*ob != 0xFF) {
-        Obj *o = new_obj();
+        Obj *o;
+        u8 t = ob[0];
+        /* Instagib: no items at all; Pistols only: no weapons or ammo */
+        if (rules == R_INSTAGIB || (rules == R_PISTOLS && t >= OT_AMMO && t <= OT_W_BFG)) { ob += 3; continue; }
+        o = new_obj();
         if (!o) break;
         o->type = ob[0];
         o->x = ((u16)ob[1] << 8) | 0x80;
@@ -217,6 +232,8 @@ void match_new(void)
     }
     for (p = 0; p < nplayers; p++) spawn_player(p, p != 0);
     for (p = 0; p < MAXOBJ; p++) if (objs[p].type == OT_TFOG) objs[p].type = OT_NONE;
+    for (p = 0; p < MAXPL; p++) { lives[p] = (s8)frag_limit; deaths[p] = 0; shake[p] = 0; pad_grp[p] = 0; }
+    flash_t = 0;
     time_left = (u16)time_limit * 3600;
     sudden_death = 0;
     bot_reset();
@@ -236,6 +253,14 @@ static void kill(u8 q, u8 a)
     Q->dead = 1;
     Q->health = 0;
     Q->gib = dmg_explosive;
+    if (deaths[q] < 255) deaths[q]++;
+    if (rules == R_LMS) {
+        /* out of lives: out of the match; the last one standing wins */
+        u8 k, left = 0, who = 0;
+        if (lives[q] > 0) lives[q]--;
+        for (k = 0; k < nplayers; k++) if (lives[k] > 0) { left++; who = k; }
+        if (left <= 1 && !game_result) game_result = (left ? who : (a == q ? q : a)) + 1;
+    }
     sfx(dmg_explosive ? SFX_GIB : SFX_DIE, q);
     if (dmg_explosive) {
         effect(OT_BLOOD, Q->x, Q->y, 16);
@@ -250,7 +275,7 @@ static void kill(u8 q, u8 a)
         pl[a].grin = 70;
         message(a, MSG_FRAGGED, q);
         message(q, MSG_FRAGGEDBY, a);
-        if ((pl[a].frags >= (s8)frag_limit || sudden_death) && !game_result) game_result = a + 1;
+        if (rules != R_LMS && (pl[a].frags >= (s8)frag_limit || sudden_death) && !game_result) game_result = a + 1;
     }
 }
 
@@ -275,6 +300,8 @@ static void damage(u8 q, u8 a, u8 dmg)
     Q->health = Q->health > dmg ? Q->health - dmg : 0;
     Q->ouch = 20;
     Q->pain_t = 10;
+    shake[q] = dmg > 40 ? 14 : 8;
+    if (vmode && q == 0) { flash_t = dmg > 40 ? 14 : 8; flash_kind = FLASH_HIT; }
     if (Q->health == 0) kill(q, a);
     else sfx(SFX_HURT, q);
 }
@@ -296,6 +323,8 @@ static void explode(Obj *o, u16 radius)
             dmg_explosive = 0;
         }
     }
+    for (q = 0; q < nplayers; q++)
+        if (approx_dist((s16)(pl[q].x - o->x), (s16)(pl[q].y - o->y)) < radius * 2 && shake[q] < 12) shake[q] = 12;
     o->type = OT_EXPLO;
     o->timer = 18;
     sfx(SFX_EXPLODE, o->owner);
@@ -307,18 +336,21 @@ u8 weapon_ammo_ok(Player *P, u8 w)
     return (P->owned & (1 << w)) && (w == W_PISTOL || P->ammo[w] >= w_use[w]);
 }
 
-void select_best_weapon(u8 p)
+void select_weapon_pref(u8 p, const u8 *pref)
 {
     Player *P = &pl[p];
     u8 i;
+    if (rules == R_INSTAGIB) return;
     for (i = 0; i < NWEAPONS; i++)
-        if (weapon_ammo_ok(P, w_pref[i])) break;
+        if (weapon_ammo_ok(P, pref[i])) break;
     if (i == NWEAPONS) i = NWEAPONS - 1;
-    if (P->weapon != w_pref[i]) {
-        P->weapon = w_pref[i];
+    if (P->weapon != pref[i]) {
+        P->weapon = pref[i];
         P->cool = 8;
     }
 }
+
+void select_best_weapon(u8 p) { select_weapon_pref(p, w_pref); }
 
 static void set_weapon(u8 p, u8 w)
 {
@@ -378,7 +410,7 @@ static void hitscan(u8 p, u8 w)
     }
     for (k = 0; k < nc; k++) {
         if (hits[k]) {
-            u16 dmg = (u16)w_dmg[w] * hits[k];
+            u16 dmg = rules == R_INSTAGIB ? 255 : (u16)w_dmg[w] * hits[k];
             Player *Q = &pl[cq[k]];
             if ((u16)cdep[k] < nearest) nearest = cdep[k];
             dmg_sx = P->x; dmg_sy = P->y;
@@ -429,11 +461,11 @@ static void fire(u8 p)
 {
     Player *P = &pl[p];
     u8 w = P->weapon;
-    if (w != W_PISTOL) {
+    if (w != W_PISTOL && rules != R_INSTAGIB) {
         if (P->ammo[w] < w_use[w]) { sfx(SFX_EMPTY, p); select_best_weapon(p); return; }
         P->ammo[w] -= w_use[w];
     }
-    P->cool = w_cool[w];
+    P->cool = rules == R_INSTAGIB ? 45 : w_cool[w];
     if (shield[p]) shield[p] = 0;
     P->wframe = 1;
     P->attack_t = 8;
@@ -446,7 +478,28 @@ static void fire(u8 p)
     case W_BFG:     launch(p, OT_BFGBALL, 0x22, 150); break;
     default:        hitscan(p, w); break;
     }
-    if (w != W_PISTOL && P->ammo[w] < w_use[w]) select_best_weapon(p);
+    if (w != W_PISTOL && rules != R_INSTAGIB && P->ammo[w] < w_use[w]) select_best_weapon(p);
+}
+
+/* 6-button pads: X = close range (pistol, shotguns, flamer), Y = automatic
+   (rifle, minigun, plasma), Z = heavy (grenades, rockets, rail, BFG); each press
+   cycles through the owned weapons of that group */
+static const u8 grp_w[3][4] = { { W_PISTOL, W_SHOTGUN, W_SSG, W_FLAME },
+                                { W_RIFLE, W_MINIGUN, W_PLASMA, 0xFF },
+                                { W_GREN, W_ROCKET, W_RAIL, W_BFG } };
+
+static void group_weapon(u8 p, u8 g)
+{
+    Player *P = &pl[p];
+    u8 k, start = 0, n;
+    for (k = 0; k < 4; k++) if (grp_w[g][k] == P->weapon) start = k + 1;
+    for (n = 0; n < 4; n++) {
+        u8 w = grp_w[g][(start + n) & 3];
+        if (w != 0xFF && weapon_ammo_ok(P, w)) {
+            if (w != P->weapon) { set_weapon(p, w); sfx(SFX_SELECT, p); }
+            return;
+        }
+    }
 }
 
 /* ------------------------------------------------------------ objects */
@@ -516,6 +569,7 @@ static void pickup(Player *P, u8 p, Obj *o)
     } else if (t <= OT_W_BFG) {
         u8 w = t - OT_W_SHOTGUN + W_SHOTGUN;
         u16 mask = 1 << w;
+        if (weapon_stay && (P->owned & mask)) return;      /* stays for the others */
         if (!(P->owned & mask) || P->ammo[w] < w_max[w]) {
             u16 v = P->ammo[w] + ((P->owned & mask) ? w_pick[w] >> 1 : w_pick[w]);
             P->ammo[w] = v > w_max[w] ? w_max[w] : v;
@@ -534,6 +588,8 @@ static void pickup(Player *P, u8 p, Obj *o)
     }
     if (!took) return;
     if (took != 3) sfx(took == 2 ? SFX_WEAPON : took == 4 ? SFX_ARMOR : SFX_PICK, p);
+    if (vmode && p == 0 && flash_kind != FLASH_HIT) { flash_t = 6; flash_kind = FLASH_PICK; }
+    if (took == 2 && weapon_stay) return;
     o->state = 1;
     o->timer = t == OT_POWER ? 2400 : (t >= OT_W_SHOTGUN ? 900 : 600);
 }
@@ -588,6 +644,7 @@ static void player_tick(u8 p)
     if (P->dead) {
         u16 d = (u16)P->dead + n;
         P->dead = d > 250 ? 250 : (u8)d;
+        if (rules == R_LMS && lives[p] <= 0) return;       /* out of the match */
         if ((P->dead > 45 && (press & K_FIRE)) || P->dead >= 240) {
             spawn_player(p, 1);
             sfx(SFX_RESPAWN, p);
@@ -605,7 +662,12 @@ static void player_tick(u8 p)
         }
     }
     if (press & K_NEXT) {
-        if (!P->cpu) next_weapon(p);
+        if (!P->cpu && rules != R_INSTAGIB) next_weapon(p);
+    }
+    if (!P->cpu && pad_grp[p] && rules != R_INSTAGIB) {
+        u8 g = pad_grp[p];
+        pad_grp[p] = 0;
+        group_weapon(p, (g & 1) ? 0 : (g & 2) ? 1 : 2);
     }
     mover = p;
     if (keys & K_STRAFE) {
@@ -643,7 +705,9 @@ void game_tick(u8 n)
     for (i = 0; i < nplayers; i++) {
         shield[i] = dec_sat(shield[i], n);
         hit_t[i] = dec_sat(hit_t[i], n);
+        shake[i] = dec_sat(shake[i], n);
     }
+    flash_t = dec_sat(flash_t, n);
     if (time_left && !game_result) {
         if (time_left > n) time_left -= n;
         else {

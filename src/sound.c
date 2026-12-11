@@ -189,12 +189,11 @@ void sound_slave_init(void)
     start_dma(0);
 }
 
-/* ------------------------------------------------------------ music (68000) */
-static void md_request(u16 cmd, u16 param)
+/* ------------------------------------------------------------ 68000 requests */
+static void md_request(u16 cmd)
 {
     u32 n;
     for (n = 0; n < 2000000 && MARS_SYS_COMM0; n++) ;
-    MARS_SYS_COMM2 = param;
     MARS_SYS_COMM0 = cmd;
     for (n = 0; n < 2000000 && MARS_SYS_COMM0; n++) ;
 }
@@ -203,10 +202,31 @@ void music_play(u8 song)
 {
     uintptr_t off;
     if (song >= NSONGS) return;
-    off = ((uintptr_t)music_tab[song]) & 0x003FFFFF;      /* ROM offset */
-    md_request(0x0100, (u16)(off >> 8));
+    off = ((uintptr_t)music_tab[song]) & 0x003FFFFF;      /* ROM offset, 256-aligned */
+    md_request((u16)(0x8000 | (off >> 8)));
 }
 
-void music_stop(void) { md_request(0x0200, 0); }
+void music_stop(void) { md_request(0x0200); }
+void music_pause(void) { md_request(0x0400); }
+void music_resume(void) { md_request(0x0500); }
+void input_detect(void) { md_request(0x0300); }
 
-void input_detect(void) { md_request(0x0300, 0); }
+/* battery save RAM, through the 68000 (it owns the cartridge mapper) */
+void sram_read(u8 addr, u8 *dst, u8 n)
+{
+    u32 t;
+    md_request((u16)(0x4100 | addr));
+    while (n--) {
+        for (t = 0; t < 2000000 && MARS_SYS_COMM0; t++) ;
+        MARS_SYS_COMM0 = 0x4300;
+        for (t = 0; t < 2000000 && (MARS_SYS_COMM0 & 0xFF00) != 0xFF00; t++) ;
+        *dst++ = (u8)MARS_SYS_COMM0;
+        MARS_SYS_COMM0 = 0;
+    }
+}
+
+void sram_write(u8 addr, const u8 *src, u8 n)
+{
+    md_request((u16)(0x4100 | addr));
+    while (n--) md_request((u16)(0x4200 | *src++));
+}

@@ -50,12 +50,26 @@ int main(int argc, char **argv)
     level_load(level);
     match_new();
     render_level(level);
-    rframe.nviews = nplayers;
-    for (p = 0; p < nplayers; p++) {
-        ViewDef *V = &rframe.v[p];
-        V->player = (u8)p;
-        if (nplayers == 2) { V->x0 = p ? 168 : 0; V->y0 = 0; V->h = 128; }
-        else { V->x0 = (p & 1) ? 168 : 0; V->y0 = (p >> 1) ? 112 : 0; V->h = 88; }
+    {
+        /* argv[6]: 1 = one wide view (player 1 vs the CPU); argv[7]: column width 2 or 4 */
+        int cw = argc > 7 ? atoi(argv[7]) : 2;
+        vmode = argc > 6 ? (u8)atoi(argv[6]) : 0;
+        if (vmode) {
+            ViewDef *V = &rframe.v[0];
+            V->player = 0; V->x0 = 8; V->y0 = 0; V->w = VIEW1_W; V->h = 128; V->cw = (u8)cw;
+            rframe.nviews = 1; rframe.njobs = 2;
+            rframe.job[0] = (Job){ 0, 0, 0, (u8)(VIEW1_W / cw / 2), 0, 0 };
+            rframe.job[1] = (Job){ 0, 1, (u8)(VIEW1_W / cw / 2), (u8)(VIEW1_W / cw), 0, 0 };
+        } else {
+            rframe.nviews = rframe.njobs = nplayers;
+            for (p = 0; p < nplayers; p++) {
+                ViewDef *V = &rframe.v[p];
+                V->player = (u8)p; V->w = VIEW_W; V->cw = (u8)cw;
+                if (nplayers == 2) { V->x0 = p ? 168 : 0; V->y0 = 0; V->h = 128; }
+                else { V->x0 = (p & 1) ? 168 : 0; V->y0 = (p >> 1) ? 112 : 0; V->h = 88; }
+                rframe.job[p] = (Job){ (u8)p, (u8)p, 0, (u8)(VIEW_W / cw), 1, 0 };
+            }
+        }
     }
     hud_game_begin();
     for (t = 0; t < ticks; t += 3) {
@@ -64,7 +78,8 @@ int main(int argc, char **argv)
         hud_backbuf = (u8)(fr & 1);
         fb_base = fb[fr & 1];
         rframe.frame = (u16)fr;
-        for (p = 0; p < nplayers; p++) render_view((u8)p);
+        for (p = 0; p < rframe.njobs; p++) render_job((u8)p);
+        if (vmode) render_overlay(0);
         hud_game_update();
         if (t % 60 == 0) {
             snprintf(path, sizeof path, "%s/f%05d.ppm", argv[2], t);

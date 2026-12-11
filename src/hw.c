@@ -13,6 +13,7 @@
 
 static u16 s_fb;                     /* buffer being displayed */
 static u8 raw[MAXPL], rawprev[MAXPL];
+static u16 xyzprev;
 volatile u16 vbl_count;
 
 static void init_line_table(void)
@@ -95,8 +96,20 @@ void hw_read_pads(void)
         pad_press[i] |= (u8)(k & ~kp);
         rawprev[i] = raw[i];
     }
+    {
+        /* 6-button X/Y/Z: the 68000 packs 3 bits per pad (X 4, Y 2, Z 1);
+           the game wants presses as X=1, Y=2, Z=4 */
+        u16 xyz = MARS_SYS_COMM2, nw = (u16)(xyz & ~xyzprev);
+        xyzprev = xyz;
+        for (i = 0; i < MAXPL; i++) {
+            u8 b = (u8)((nw >> (3 * i)) & 7);
+            pad_grp[i] |= (u8)(((b & 4) ? 1 : 0) | (b & 2) | ((b & 1) ? 4 : 0));
+        }
+    }
     hw_ticks();
 }
+
+u8 hw_is_pal(void) { return (MARS_VDP_DISPMODE & MARS_NTSC_FORMAT) == 0; }
 
 u8 hw_pad_raw(int i) { return raw[i & 3]; }
 u8 hw_input_info(void) { return (u8)MARS_SYS_COMM14; }
@@ -123,7 +136,7 @@ void slave(void)
         while (MARS_SYS_COMM6 != 1) ;
         CacheControl(0);             /* purge: see the master's fresh frame */
         CacheControl(0x11);
-        for (v = 1; v < rframe.nviews; v += 2) render_view(v);
+        for (v = 1; v < rframe.njobs; v += 2) render_job(v);
         MARS_SYS_COMM6 = 0;
     }
 }

@@ -69,6 +69,11 @@ typedef struct {
     u8 active;          /* takes part in this match */
 } Player;
 
+/* match rules and CPU personalities (MD edition 2) */
+enum { R_NORMAL, R_LMS, R_INSTAGIB, R_PISTOLS, NRULES };
+enum { B_BALANCED, B_CAMPER, B_RUSHER, B_SNIPER, NBOTSTYLES };
+enum { FLASH_NONE, FLASH_HIT, FLASH_PICK };
+
 enum { MSG_NONE, MSG_FRAGGED, MSG_FRAGGEDBY, MSG_SUICIDE, MSG_RESPAWN, MSG_POWER, MSG_GOT, MSG_SUDDEN, MSG_SHIELD };
 enum { HIT_LEFT = 1, HIT_RIGHT, HIT_FRONT, HIT_BACK };
 
@@ -85,6 +90,12 @@ extern u8 shield[MAXPL], hit_t[MAXPL], hit_dir[MAXPL];
 extern u16 time_left;
 extern volatile u16 vbl_count;          /* updated by the platform layer */
 extern u8 pad_held[MAXPL], pad_press[MAXPL];
+extern u8 pad_grp[MAXPL];             /* 6-button X=1 Y=2 Z=4 pressed since last tick */
+extern u8 rules, weapon_stay, bot_style;
+extern s8 lives[MAXPL];               /* Last Man Standing */
+extern u8 shake[MAXPL];               /* camera shake ticks */
+extern u8 flash_t, flash_kind;        /* screen flash (single human view only) */
+extern u8 vmode;                      /* 1: one human against the CPU, one full-width view */
 void level_load(u8 lvl);
 void match_new(void);
 void game_tick(u8 n);
@@ -92,6 +103,7 @@ u8 rand8(void);
 u8 los(u16 x0, u16 y0, u16 x1, u16 y1);
 u16 approx_dist(s16 dx, s16 dy);
 void select_best_weapon(u8 p);
+void select_weapon_pref(u8 p, const u8 *pref);
 u8 weapon_ammo_ok(Player *P, u8 w);
 void project(u16 a, s16 dx, s16 dy, s16 *depth, s16 *lat);
 u16 wall_dist(u16 x, u16 y, u16 a);

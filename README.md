@@ -1,9 +1,10 @@
 # Star Frag 3D — Sega 32X edition
 
 A port of [Star Frag 3D for the Mega Drive](https://github.com/haroldo-ok/star-frag-3d-md) to the
-Sega 32X. It is a split-screen deathmatch for two to four players. You need a Sega Team Player or an
-EA 4-Way Play for four human players. Without one, players 3 and 4 are CPU bots. On the 32X the two
-SH-2s draw everything, so the Mega Drive edition's shortcuts are gone:
+Sega 32X. It is a deathmatch for two to four players: one human against the CPU in a full-width
+view, or split screen for two to four. You need a Sega Team Player or an EA 4-Way Play for four
+human players. Without one, players 3 and 4 are CPU bots. On the 32X the two SH-2s draw everything,
+so the Mega Drive edition's shortcuts are gone:
 
 - **Full wall textures.** The renderer maps a complete 64×64 texture on every wall column. The MD
   edition could only draw the top half of each wall and mirror it about the horizon.
@@ -25,19 +26,37 @@ SH-2s draw everything, so the Mega Drive edition's shortcuts are gone:
   - The screen splits into quadrants for three or four players.
   - In a three-player match the fourth quadrant shows the scoreboard.
 
-All of the MD edition's content is still here, and the rules are unchanged:
+All of the MD edition's content is here, including everything from its second update:
 
-- 10 arenas
-- 12 skins
-- 11 Brutal Doom weapons
-- items and power-ups
-- the CPU opponent, now one bot per CPU player
-- the HUDs, the title with its animated sheen, and the results screen
+- 10 arenas, 12 skins, 11 Brutal Doom weapons, items and power-ups
+- **Versus and Campaign modes.**
+  - **Versus rules:** Deathmatch (frag limit), Last Man Standing (limited lives; with three or four
+    players the last one with lives left wins), Instagib (railguns only, one hit kills) and Pistols
+    only. Weapon Stay can be turned on with any of them.
+  - **CPU skill** (easy, normal, hard) and **CPU style:** *Balanced*, *Camper* (grabs the biggest gun,
+    then guards its spot), *Rusher* (shotguns and flamer, always charging) and *Sniper* (railgun and
+    rifle, keeps its distance). With several CPU players, each one is a separate bot with that style.
+  - **Campaign:** a ladder through the 10 arenas, one opponent per stage, getting harder as you go.
+    Beating stage *n* unlocks arena *n+1* for Versus; arenas 1–4 are always open.
+- **One human against the CPU gets one full-width 304-px view** (two humans or more get split screen).
+  Both SH-2s draw it, one half each.
+- **Detail:** High draws 2-px columns, Low 4-px columns (about twice as fast).
+- **Camera shake** on hits and nearby explosions, and in the full-width view a red flash on hits, a
+  gold one on pickups and a red tint while Berserk lasts.
+- **Battery save:** the settings, campaign progress and player 1's lifetime record (wins, matches,
+  frags) are kept in save RAM.
+- **50 Hz consoles** run 6 game ticks per 5 VBlanks, so play speed matches 60 Hz.
+- The HUDs, the title with its animated sheen, the results screen, and the Brutal Doom soundtrack
+  (one track per arena; the victory jingle plays once). The music now pauses and resumes in place.
 
 ![screens](shots/montage32x.png)
 
-`rom/starfrag32x.32x` is a 2 MB ROM. It has only been tested in PicoDrive, run headless through
-libretro. **It has not been run on a real 32X.**
+`rom/starfrag32x.32x` is a 2.5 MB ROM with 8 KB of battery-backed save RAM. It has only been tested
+in PicoDrive, run headless through libretro, at 60 Hz and 50 Hz. **It has not been run on a real
+32X.**
+
+Not carried over from the MD update: **Sega Mouse support.** PicoDrive's libretro core can't emulate
+a mouse, so it couldn't be tested, and I left it out rather than ship untested 68000 code.
 
 ## Controls (3- or 6-button pads)
 
@@ -48,21 +67,31 @@ libretro. **It has not been run on a real 32X.**
 | A + Left / Right | strafe |
 | B | fire (hold for auto-fire); after being fragged, respawn |
 | C | next weapon |
+| X / Y / Z (6-button pad) | cycle close-range (pistol, shotguns, flamer) / automatic (rifle, minigun, plasma) / heavy (grenades, rockets, railgun, BFG) |
 | Start | pause (any human player) |
 
 **Match setup:**
 
 - Up/Down picks a line, Left/Right changes it, and Start begins the match.
+- MODE switches between Versus and Campaign.
 - PLAYERS sets 2, 3 or 4. Each extra player can be HUMAN or CPU, but players 3 and 4 can be human
   only with an adapter.
 - Touching Left/Right on pads 2–4 makes that player a human and changes their skin.
+- After a campaign stage, Start plays the next stage (or retries a lost one) and C returns to the
+  menu.
+
+The X/Y/Z buttons work on 6-button pads in the two ports and through a Team Player. The 4-Way Play
+reads pads as 3-button.
 
 ## How it works
 
 **CPUs.**
 
-- The master SH-2 runs the game rules, draws views 0 and 2, and draws the HUD.
-- The slave SH-2 draws views 1 and 3, and mixes the sound effects in its DMA interrupt.
+- The master SH-2 runs the game rules, draws the even render jobs and the HUD.
+- The slave SH-2 draws the odd jobs, and mixes the sound effects in its DMA interrupt.
+- A job is a range of one view's rays. Split screen has one job per view (views 0 and 2 on the
+  master, 1 and 3 on the slave); the full-width view is two jobs, one half each, and the master
+  draws the weapon on top once both halves are done.
 - The views are disjoint rectangles of the uncached framebuffer, so neither CPU waits for the other
   until the flip.
 - The slave purges its cache at the start of each frame so it sees the master's new game state.
@@ -70,8 +99,10 @@ libretro. **It has not been run on a real 32X.**
 
 **Renderer** (`src/render.c`, both CPUs):
 
-- Each view is 76 rays, each 2 px wide. A ray is one 16-bit framebuffer write per row, with both
-  pixels the same colour and a doubled colour map.
+- A split view is 152 px wide and the full-width view 304 px. Rays are 2 px wide (high detail) or
+  4 px (low). A ray is one or two 16-bit framebuffer writes per row, with a doubled colour map.
+- The first-person weapons are the MD edition's full-width frames, scaled down for the split views
+  to the size the MD edition uses there.
 - Walls use a DDA over the 32×32 map.
 - Floors are drawn row by row. The eye is at half the wall height, so the ceiling row mirrored about
   the horizon hits the same texel. One texel walk feeds the floor and the ceiling (or the sky).
@@ -80,8 +111,13 @@ libretro. **It has not been run on a real 32X.**
 
 **68000** (`md/m68k_crt1.s`, runs from Work RAM):
 
-- Reads the pads: the two ports, a Team Player (TH/TR handshake, 3- and 6-button pads) or a 4-Way
-  Play.
+- Reads the pads: the two ports (3- and 6-button), a Team Player (TH/TR handshake, 3- and 6-button
+  pads) or a 4-Way Play.
+- Reads and writes the save RAM for the SH-2. Save RAM sits at cartridge $200000, which on a
+  2.5 MB ROM is also where the ROM's last half megabyte is. As in the MD edition, it is switched in
+  (with $A130F1) only for the moment of each byte, with interrupts off. The 68000 reaches it through
+  the bank window. The link puts all code and small tables, the sound effects and the music
+  first, so nothing that could be read meanwhile lies above 2 MB.
 - Counts VBlanks.
 - Plays the MD edition's music on the YM2612 and PSG. All of it is from Brutal Doom: each arena
   has its own deathmatch track (D_DM05, 06, 07, 08 or 10), D_DM08 is also the title theme, and an
@@ -101,7 +137,8 @@ libretro. **It has not been run on a real 32X.**
 
 | register | use |
 |---|---|
-| COMM0/2 | music requests and multitap detection |
+| COMM0 | requests to the 68000: music (play, stop, pause, resume), multitap detection, save RAM |
+| COMM2 | 6-button X/Y/Z of the four pads |
 | COMM4 | drums |
 | COMM6 | render handshake |
 | COMM8/10 | four pad bytes |
@@ -111,10 +148,12 @@ libretro. **It has not been run on a real 32X.**
 Measured in headless PicoDrive. These are relative figures only: PicoDrive models neither the SH-2
 caches nor SDRAM wait states, so real hardware will be slower.
 
-| situation | frames per second |
-|---|---|
-| 2 players | ~51 |
-| 4 players (4 views) | ~30 |
+| situation | high detail | low detail |
+|---|---|---|
+| 1 player vs CPU (full-width view) | ~30 | |
+| 2 humans (split screen) | ~45–51 | |
+| 3 players, turning | ~31 | ~59 |
+| 4 players (4 views) | ~30 | |
 
 ## About the wall textures
 
@@ -140,6 +179,8 @@ the test emulator.
     make check      # + static ROM checks (tests/verify_rom.py)
     make test       # + headless PicoDrive scenarios (tests/run_tests.py)
     make host       # desktop build of the rules + renderer (obj/host_sim)
+    make testwin    # test ROM: player 1 wins every match at once (-DTESTWIN)
+    make testarms   # test ROM: everyone spawns with every weapon (-DTESTARMS)
 
 `assets_md/md_assets.json` is the MD edition's generated data. `tools/dump_md.c` makes it by
 compiling that repository's `src/gen/*.c` on the host. To regenerate the 32X assets from it, run:
@@ -151,21 +192,34 @@ compiling that repository's `src/gen/*.c` on the host. To regenerate the 32X ass
 `tests/run_tests.py` boots the real ROM in PicoDrive (`tests/harness.c`), drives all four pads and
 checks two things. It checks the frames (lit, textured, changing). It also checks the game state,
 which it reads back from the `g_beacon` struct in SDRAM. For that it needs two small hooks added to
-the core (`tests/picodrive_hooks.patch`). The scenarios are:
+the core (`tests/picodrive_hooks.patch`). Most scenarios set their options by writing a save RAM
+file (`SF_SRAM`), which also tests save loading. The scenarios are:
 
-- **boot:** title → setup → a 2-player match. Walking, turning, firing, the PWM effects starting,
-  pause and resume, and audio output.
-- **every arena:** all 10 render walls, floor and ceiling or sky.
+- **boot:** title → setup → player 1 vs the CPU in the full-width view, with both halves drawn.
+  Walking, turning, firing, the PWM effects starting, pause and resume (music included), audio
+  output, and the settings saved to save RAM.
+- **two:** a second human joins from pad 2 and gets split screen.
+- **every arena:** all 10 render walls, floor and ceiling or sky (unlocked by a finished campaign
+  in the save); **locked:** a locked arena isn't playable.
 - **four_team / four_ea:** a Team Player or a 4-Way Play is detected. Pads 2–4 join, each drives its
   own player, and all four quadrants render.
 - **three:** three players with two CPU bots, and the scoreboard quadrant.
 - **bot:** the CPU hunts down and frags an idle player 1.
-- **match_end:** a 3-minute time limit runs out, the results screen appears, and Start returns to
-  the setup.
+- **styles:** each CPU personality plays.
+- **match_end:** a 3-minute time limit runs out, the results screen appears, the jingle plays once,
+  Start returns to the setup with the title theme, and the lifetime record counts the match.
+- **detail:** High draws 2-px columns and Low 4-px, and Low renders more frames.
+- **rules:** Instagib (everyone holds a railgun, frags happen), Pistols only (nobody finds another
+  weapon), Last Man Standing (5 lives each; the match ends when one player is left).
+- **six:** on a 6-button pad, Z cycles the heavy weapons, Y picks an automatic and X a close-range
+  one (`testarms` ROM).
+- **campaign:** stages clear and the next one starts, C returns to the menu, progress is saved, and
+  after a power cycle the campaign resumes at the next stage (`testwin` ROM).
+- **pal:** walking speed per second is the same at 50 Hz and 60 Hz.
 
 `obj/host_sim` runs the same rules and renderer on the desktop with all players as bots, with
-AddressSanitizer and UBSan, and writes PPM frames. A 20,000-tick run with four bots finished without
-errors.
+AddressSanitizer and UBSan, and writes PPM frames. 20,000-tick runs with four bots at low detail and
+with the full-width view finished without errors.
 
 ## Credits
 

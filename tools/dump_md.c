@@ -8,7 +8,7 @@ extern const GfxImg * const gfx_tab[];
 extern const u32 * const face_data[];
 extern const u16 skin_pals[], gen_pal[16], title_map[], title_pal[], lvl_pals[];
 extern const char * const skin_names[], * const weapon_names[], * const level_names[];
-extern const WpnFrame wpn_frames[];
+extern const WpnFrame wpn_frames[], wpn1_frames[];
 extern const u32 font_tiles[], bigdig_tiles[], panel_tiles[], arrow_tiles[], radar_tiles[], title_tiles[];
 extern const u8 * const lvl_maps[], * const lvl_objs[], * const lvl_spawns[];
 extern const u8 * const * const lvl_tex[];
@@ -45,6 +45,15 @@ int main(void) {
     printf("],\n\"wpn\":[\n");
     for (int w = 0; w < NWEAPONS * 3; w++) {
         const WpnFrame *f = &wpn_frames[w];
+        printf("%s{\"pieces\":[", w ? "," : "");
+        for (int i = 0; i < f->npieces * 5; i++) printf("%s%d", i ? "," : "", f->pieces[i]);
+        printf("],\"tiles\":[");
+        for (int t = 0; t < f->ntiles * 8; t++) printf("%s%u", t ? "," : "", f->tiles[t]);
+        printf("]}\n");
+    }
+    printf("],\n\"wpn1\":[\n");
+    for (int w = 0; w < NWEAPONS * 3; w++) {
+        const WpnFrame *f = &wpn1_frames[w];
         printf("%s{\"pieces\":[", w ? "," : "");
         for (int i = 0; i < f->npieces * 5; i++) printf("%s%d", i ? "," : "", f->pieces[i]);
         printf("],\"tiles\":[");

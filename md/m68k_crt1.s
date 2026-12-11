@@ -184,9 +184,11 @@ cpyloop:
 |   Main:    serve SH-2 requests posted in COMM0.
 |
 | COMM map (68000 view 0xA15120 + n):
-|   COMM0   SH-2 -> 68000 request: 0x01xx play music (COMM2 = ROM offset >> 8),
-|           0x0200 stop music, 0x0300 detect multitap.  Cleared when served.
-|   COMM2   request parameter
+|   COMM0   SH-2 -> 68000 request: 0x8000 | (ROM offset >> 8) play music,
+|           0x0200 stop, 0x0300 detect multitap, 0x0400 pause, 0x0500 resume,
+|           0x41aa / 0x42dd / 0x4300 save RAM address / write / read.
+|           Cleared when served; a read is answered with 0xFF00 | byte.
+|   COMM2   6-button X/Y/Z, 3 bits per pad (bit 2 X, 1 Y, 0 Z; pad 1 lowest)
 |   COMM4   68000 -> slave SH-2: DAC drum trigger, (sequence << 8) | drum
 |   COMM6   master <-> slave SH-2 render handshake (not used here)
 |   COMM8   pads 1 (high byte) and 2 (low byte)
@@ -205,6 +207,8 @@ cpyloop:
         .equ    V_DRUMSEQ,  0xFF0F0E    /* word */
         .equ    V_PRESENT,  0xFF0F10    /* word: pads present on the adapter (bits 4-7) */
         .equ    V_PADS,     0xFF0F14    /* 4 bytes: pads 1..4 (Team Player) */
+        .equ    V_SRAMADR,  0xFF0F18    /* word: save RAM address */
+        .equ    V_XYZ,      0xFF0F1A    /* word: 6-button X/Y/Z, 3 bits per pad */
 
 __m68k_start:
         move.b  #1,0xA15107         /* set RV */
@@ -224,6 +228,7 @@ __m68k_start:
         move.w  d0,V_PLAYING
         move.w  d0,V_DRUMSEQ
         move.w  d0,V_PRESENT
+        move.w  d0,V_XYZ
 
 | Z80: out of reset (the YM2612 shares its reset line), then hold its bus
 | for good so the 68000 can reach the YM2612 directly.
@@ -241,46 +246,124 @@ __m68k_start:
 
 main_loop:
         move.w  0xA15120,d0         /* get COMM0 */
-        bne   handle_req
-        bra   main_loop
+        beq     main_loop
+        cmpi.w  #0xFF00,d0          /* a reply waiting for the SH-2 */
+        bhs     main_loop
+        bra     handle_req
 
 handle_req:
+        btst    #15,d0
+        bne     req_play            /* 0x8000 | ROM offset >> 8 */
         move.w  d0,d1
         lsr.w   #8,d1
-        cmpi.w  #1,d1
-        beq   req_play
         cmpi.w  #2,d1
-        beq   req_stop
+        beq     req_stop
         cmpi.w  #3,d1
-        beq   req_detect
+        beq     req_detect
+        cmpi.w  #4,d1
+        beq     req_pause
+        cmpi.w  #5,d1
+        beq     req_resume
+        cmpi.w  #0x41,d1
+        beq     req_sram_addr
+        cmpi.w  #0x42,d1
+        beq     req_sram_write
+        cmpi.w  #0x43,d1
+        beq     req_sram_read
 req_done:
         move.w  #0,0xA15120         /* done */
-        bra   main_loop
+        bra     main_loop
 
 req_play:
         move.w  #0x2700,sr
-        moveq   #0,d0
-        move.w  0xA15122,d0
-        lsl.l   #8,d0
-        move.l  d0,V_SONGBASE
-        move.l  d0,V_SONGPOS
+        moveq   #0,d1
+        move.w  d0,d1
+        andi.w  #0x3FFF,d1
+        lsl.l   #8,d1
+        move.l  d1,V_SONGBASE
+        move.l  d1,V_SONGPOS
         bsr     sound_off
         move.w  #1,V_PLAYING
         move.w  #0x2000,sr
-        bra   req_done
+        bra     req_done
 
 req_stop:
         move.w  #0x2700,sr
         move.w  #0,V_PLAYING
+        move.l  #0,V_SONGBASE
         bsr     sound_off
         move.w  #0x2000,sr
-        bra   req_done
+        bra     req_done
+
+req_pause:                          /* stop where we are, keep the position */
+        move.w  #0x2700,sr
+        move.w  #0,V_PLAYING
+        bsr     sound_off
+        move.w  #0x2000,sr
+        bra     req_done
+
+req_resume:
+        move.w  #0x2700,sr
+        tst.l   V_SONGBASE
+        beq     1f
+        move.w  #1,V_PLAYING
+1:      move.w  #0x2000,sr
+        bra     req_done
 
 req_detect:
         move.w  #0x2700,sr
         bsr     detect_tap
         move.w  #0x2000,sr
-        bra   req_done
+        bra     req_done
+
+| ---------------------------------------------------------------- save RAM
+| Standard Sega mapper SRAM on the odd bytes at cartridge $200000.  The 68000
+| reaches it through the 1 MB bank window (bank 2) while $A130F1 maps it in;
+| the ROM is exactly 2 MB, so nothing of it is hidden meanwhile.
+|   0x41aa set address, 0x42dd write byte (address + 1), 0x43xx read byte
+|   (address + 1), answered with COMM0 = 0xFF00 | byte.
+req_sram_addr:
+        andi.w  #0xFF,d0
+        move.w  d0,V_SRAMADR
+        bra     req_done
+
+req_sram_write:
+        move.w  #0x2700,sr
+        bsr     sram_on
+        move.w  V_SRAMADR,d1
+        add.w   d1,d1
+        lea     0x900001,a0
+        move.b  d0,0(a0,d1.w)
+        bsr     sram_off
+        addq.w  #1,V_SRAMADR
+        move.w  #0x2000,sr
+        bra     req_done
+
+req_sram_read:
+        move.w  #0x2700,sr
+        bsr     sram_on
+        move.w  V_SRAMADR,d1
+        add.w   d1,d1
+        lea     0x900001,a0
+        moveq   #0,d0
+        move.b  0(a0,d1.w),d0
+        bsr     sram_off
+        addq.w  #1,V_SRAMADR
+        ori.w   #0xFF00,d0
+        move.w  d0,0xA15120         /* reply: the SH-2 clears COMM0 */
+        move.w  #0x2000,sr
+        bra     main_loop
+
+sram_on:
+        move.b  #1,0xA130F1         /* SRAM mapped, writable */
+        move.w  #2,0xA15104         /* bank window -> cartridge $200000 */
+        move.w  #2,V_BANK
+        rts
+
+sram_off:
+        move.b  #2,0xA130F1         /* SRAM unmapped, write protected */
+        move.w  #0xFFFF,V_BANK      /* the music player reselects its bank */
+        rts
 
 | ---------------------------------------------------------------- sound
 | silence: key off the six FM channels, DAC off, PSG volumes to off
@@ -435,6 +518,37 @@ read3:
         or.b    d1,d0
         rts
 
+| 3- or 6-button pad at a0 -> d0.b (as read3) and d2.b = X/Y/Z (bit 2 X,
+| 1 Y, 0 Z; 0 for a 3-button pad).  The pad counts TH edges: the third TH
+| low reads U D L R all low on a 6-button pad, the next TH high gives M X Y Z.
+read6:
+        bsr     read3               /* TH 1, 0, 1 */
+        move.w  d0,-(sp)
+        moveq   #0,d2
+        move.b  #0x00,(a0)          /* TH = 0 (2nd) */
+        nop
+        nop
+        move.b  #0x40,(a0)          /* TH = 1 */
+        nop
+        nop
+        move.b  #0x00,(a0)          /* TH = 0 (3rd) */
+        nop
+        nop
+        move.b  (a0),d1
+        andi.b  #0x0F,d1
+        bne     1f                  /* not all low: a 3-button pad */
+        move.b  #0x40,(a0)          /* TH = 1: ? 1 0 0 M X Y Z */
+        nop
+        nop
+        move.b  (a0),d2
+        not.b   d2
+        andi.b  #0x07,d2
+        move.b  #0x00,(a0)
+        nop
+1:      move.b  #0x40,(a0)
+        move.w  (sp)+,d0
+        rts
+
 | Team Player: toggle TR (d6 holds the next level), wait for TL to follow,
 | return the nibble in d0 (d0 = -1 on time out)
 tp_nibble:
@@ -512,15 +626,19 @@ read_pads:
         cmpi.w  #2,d0
         beq     rp_4way
         lea     0xA10003,a0
-        bsr     read3
+        bsr     read6
         move.b  d0,d4
         lsl.w   #8,d4
+        move.w  d2,V_XYZ            /* pad 1: bits 0-2 */
         lea     0xA10005,a0
-        bsr     read3
+        bsr     read6
         move.b  d0,d4
+        lsl.w   #3,d2
+        or.w    d2,V_XYZ            /* pad 2: bits 3-5 */
         rts
 
 rp_4way:
+        move.w  #0,V_XYZ
         lea     0xA10003,a0
         move.b  #0x0C,0xA10005
         bsr     read3
@@ -543,6 +661,7 @@ rp_team:
         movem.l d6-d7/a2,-(sp)
         move.l  #0,V_PADS
         move.w  #0,V_PRESENT
+        move.w  #0,V_XYZ
         lea     0xA10003,a0
         move.b  #0x60,(a0)          /* TH = 1: start over */
         nop
@@ -591,8 +710,17 @@ rp_team:
         bset    d3,d0
         move.w  d0,V_PRESENT
         cmpa.w  #0,a2
-        beq   5f
-        bsr     tp_nibble           /* M X Y Z: ignored */
+        beq     5f
+        bsr     tp_nibble           /* M X Y Z (6-button pad) */
+        tst.w   d0
+        bmi     9f
+        not.b   d0
+        andi.w  #7,d0
+        move.w  d3,d1               /* pad index * 3 */
+        add.w   d1,d1
+        add.w   d3,d1
+        lsl.w   d1,d0
+        or.w    d0,V_XYZ
 5:      addq.w  #1,d3
         cmpi.w  #4,d3
         blt   2b
@@ -613,6 +741,7 @@ vert_blank:
         move.w  V_TAP,d0
         or.w    d3,d0
         move.w  d0,0xA1512E         /* COMM14 */
+        move.w  V_XYZ,0xA15122      /* COMM2: 6-button X/Y/Z of the four pads */
         addq.w  #1,0xA1512C         /* COMM12: frame counter */
         bsr     music_frame
         movem.l (sp)+,d1-d7/a1-a2

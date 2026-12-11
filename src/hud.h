@@ -3,7 +3,7 @@
 #define HUD_H
 #include "game.h"
 
-enum { LAYOUT_TEXT, LAYOUT_TITLE, LAYOUT_GAME2, LAYOUT_GAME3, LAYOUT_GAME4 };
+enum { LAYOUT_TEXT, LAYOUT_TITLE, LAYOUT_GAME2, LAYOUT_GAME3, LAYOUT_GAME4, LAYOUT_GAME1 };
 
 extern u8 hud_backbuf;                      /* framebuffer being drawn (0/1) */
 

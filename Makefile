@@ -32,7 +32,7 @@ SHINCPATH = -I$(SRCDIR) -I$(ROOTDIR)/sh-elf/include -I$(ROOTDIR)/sh-elf/sh-elf/i
 SHBASE   = -m2 -mb -c -std=gnu11 -fomit-frame-pointer -ffreestanding -D__MARS__ -DMARS \
            -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
            -fno-common -ffunction-sections -fdata-sections
-SHCCFLAGS = $(SHBASE) -O2
+SHCCFLAGS = $(SHBASE) -O2 $(EXTRA_FLAGS)
 # MMIO pollers and the IRQ-driven mixer: -O1 (as the noudar-32x port does)
 SHHWFLAGS = $(SHBASE) -O1
 
@@ -48,12 +48,13 @@ MDASFLAGS = -m68000 --register-prefix-optional
 
 # sh2_crt0.o MUST be first: it carries the ROM header at offset 0
 COBJS = $(OBJDIR)/hw.o $(OBJDIR)/sound.o $(OBJDIR)/render.o $(OBJDIR)/hud.o \
-        $(OBJDIR)/game.o $(OBJDIR)/bot.o $(OBJDIR)/main.o $(OBJDIR)/tables.o \
+        $(OBJDIR)/game.o $(OBJDIR)/bot.o $(OBJDIR)/main.o $(OBJDIR)/save.o $(OBJDIR)/tables.o \
         $(OBJDIR)/assets.o $(OBJDIR)/gen_blob.o
 OBJS  = $(OBJDIR)/sh2_crt0.o $(COBJS)
 HDRS  = $(wildcard $(SRCDIR)/*.h) $(SRCDIR)/gen/assets.h
 
-.PHONY: all clean assets check test host
+.PHONY: all clean assets check test host testwin testarms
+
 all: $(DISTDIR)/$(TARGET).32x
 
 $(DISTDIR)/$(TARGET).32x: $(OBJDIR)/$(TARGET).elf | $(DISTDIR)
@@ -99,14 +100,22 @@ assets:
 $(OBJDIR) $(DISTDIR):
 	mkdir -p $@
 
+# test ROMs: player 1 wins every match at once (campaign / save tests), and
+# everyone spawns with every weapon (6-button weapon groups)
+testwin:
+	$(MAKE) OBJDIR=obj_testwin TARGET=starfrag32x_testwin EXTRA_FLAGS=-DTESTWIN all
+
+testarms:
+	$(MAKE) OBJDIR=obj_testarms TARGET=starfrag32x_testarms EXTRA_FLAGS=-DTESTARMS all
+
 clean:
-	rm -rf $(OBJDIR) $(DISTDIR)/$(TARGET).32x
+	rm -rf $(OBJDIR) obj_testwin obj_testarms $(DISTDIR)/$(TARGET).32x $(DISTDIR)/starfrag32x_test*.32x
 
 check: all
 	python3 tests/verify_rom.py $(DISTDIR)/$(TARGET).32x $(OBJDIR)/$(TARGET).elf --title "STAR FRAG" \
 	    --marker "MATCH SETUP" --marker "SUDDEN DEATH" --marker "SF32XBLB"
 
-test: check
+test: check testwin testarms
 	python3 tests/run_tests.py
 
 host:

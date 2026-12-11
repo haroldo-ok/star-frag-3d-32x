@@ -33,8 +33,11 @@
         .long   0x00000000,0x003FFFFF   /* 0x1A0 ROM start, end */
         .long   0x00FF0000,0x00FFFFFF   /* 0x1A8 RAM start, end */
 
-/* 0x1B0: no save RAM */
-        .ascii  "            "
+/* 0x1B0: 8 KB of save RAM on the odd bytes at $200001 */
+        .ascii  "RA"                    /* External RAM */
+        .byte   0xF8                    /* don't clear + odd bytes */
+        .byte   0x20                    /* SRAM */
+        .long   0x00200001,0x00203FFF   /* SRAM start, end */
 
         .ascii  "    "                  /* 0x1BC modem */
         .ascii  "                "      /* 0x1C0 */

@@ -9,10 +9,11 @@
  *   at F hold P DUR BTN[,BTN]   press for DUR frames
  *   at F snap NAME              write NAME.ppm and a beacon line
  *   option KEY VALUE            core option (e.g. picodrive_input1 team player)
- * Buttons: up down left right a b c start.
+ * Buttons: up down left right a b c start x y z.
  *
  * Environment: SF_BEACON=<SDRAM address of g_beacon> (from the link map),
- *              SF_AUDIO=<file> captures the PCM output (s16 stereo).
+ *              SF_AUDIO=<file> captures the PCM output (s16 stereo),
+ *              SF_SRAM=<file> keeps the battery save RAM across runs.
  * Needs the pd_get_sdram hook (see tests/README.md) for beacons.
  */
 #include <dlfcn.h>
@@ -34,6 +35,8 @@ typedef bool (*fn_load)(const struct retro_game_info *);
 typedef void (*fn_avinfo)(struct retro_system_av_info *);
 typedef void *(*fn_sdram)(unsigned *);
 typedef unsigned short (*fn_comm)(unsigned);
+typedef void *(*fn_memdata)(unsigned);
+typedef size_t (*fn_memsize)(unsigned);
 
 #define MAXW 1024
 #define MAXH 512
@@ -63,6 +66,9 @@ static unsigned btn(const char *n)
     if (!strcasecmp(n, "c")) return 1u << RETRO_DEVICE_ID_JOYPAD_A;      /* MD C */
     if (!strcasecmp(n, "a")) return 1u << RETRO_DEVICE_ID_JOYPAD_Y;      /* MD A */
     if (!strcasecmp(n, "start")) return 1u << RETRO_DEVICE_ID_JOYPAD_START;
+    if (!strcasecmp(n, "x")) return 1u << RETRO_DEVICE_ID_JOYPAD_L;      /* MD X */
+    if (!strcasecmp(n, "y")) return 1u << RETRO_DEVICE_ID_JOYPAD_X;      /* MD Y */
+    if (!strcasecmp(n, "z")) return 1u << RETRO_DEVICE_ID_JOYPAD_R;      /* MD Z */
     return 0;
 }
 
@@ -210,6 +216,11 @@ static void beacon_line(FILE *out, const char *name, unsigned long frame)
         fprintf(out, ", \"py\": [%u, %u, %u, %u]", rd16(sd, b + 40), rd16(sd, b + 42), rd16(sd, b + 44), rd16(sd, b + 46));
         fprintf(out, ", \"frames_drawn\": %u, \"ticks\": %u, \"snd_started\": %u",
                 rd16(sd, b + 48), rd16(sd, b + 50), rd16(sd, b + 52));
+        fprintf(out, ", \"weapon\": [%u, %u, %u, %u], \"lives\": [%d, %d, %d, %d]",
+                rd8(sd, b + 56), rd8(sd, b + 57), rd8(sd, b + 58), rd8(sd, b + 59),
+                (int8_t)rd8(sd, b + 60), (int8_t)rd8(sd, b + 61), (int8_t)rd8(sd, b + 62), (int8_t)rd8(sd, b + 63));
+        fprintf(out, ", \"rules\": %u, \"vmode\": %u, \"cw\": %u, \"campaign\": %u, \"stage\": %u, \"mode\": %u",
+                rd8(sd, b + 64), rd8(sd, b + 65), rd8(sd, b + 66), rd8(sd, b + 67), rd8(sd, b + 68), rd8(sd, b + 69));
     }
     fprintf(out, "}\n");
 }
@@ -220,6 +231,8 @@ int main(int argc, char **argv)
     fn_void p_init, p_run, p_deinit, p_unload;
     fn_env p_env; fn_video p_video; fn_audio p_audio; fn_audiob p_audiob;
     fn_poll p_poll; fn_state p_state; fn_load p_load; fn_avinfo p_av;
+    fn_memdata p_memdata; fn_memsize p_memsize;
+    const char *sram_path = getenv("SF_SRAM");
     struct retro_game_info gi;
     unsigned long frames, i;
     FILE *f, *bl;
@@ -244,6 +257,8 @@ int main(int argc, char **argv)
     S(p_poll, "retro_set_input_poll"); S(p_state, "retro_set_input_state");
     S(p_load, "retro_load_game"); S(p_av, "retro_get_system_av_info");
 #undef S
+    *(void **)&p_memdata = dlsym(lib, "retro_get_memory_data");
+    *(void **)&p_memsize = dlsym(lib, "retro_get_memory_size");
     *(void **)&p_sdram = dlsym(lib, "pd_get_sdram");
     *(void **)&p_comm = dlsym(lib, "pd_get_comm");
 
@@ -259,6 +274,13 @@ int main(int argc, char **argv)
     memset(&gi, 0, sizeof gi);
     gi.path = argv[2]; gi.data = rom; gi.size = sz;
     if (!p_load(&gi)) { fprintf(stderr, "load failed\n"); return 3; }
+    if (sram_path) {
+        void *m = p_memdata ? p_memdata(RETRO_MEMORY_SAVE_RAM) : 0;
+        size_t n = p_memsize ? p_memsize(RETRO_MEMORY_SAVE_RAM) : 0;
+        FILE *sf = fopen(sram_path, "rb");
+        if (sf && m && n && fread(m, 1, n, sf) == 0) fprintf(stderr, "empty save RAM file\n");
+        if (sf) fclose(sf);
+    }
 
     snprintf(path, sizeof path, "%s/beacons.jsonl", argv[4]);
     bl = fopen(path, "w");
@@ -285,6 +307,14 @@ int main(int argc, char **argv)
     write_ppm(path);
     if (bl) { beacon_line(bl, "final", frames); fclose(bl); }
     if (g_audio) fclose(g_audio);
+    if (sram_path) {
+        void *m = p_memdata ? p_memdata(RETRO_MEMORY_SAVE_RAM) : 0;
+        size_t n = p_memsize ? p_memsize(RETRO_MEMORY_SAVE_RAM) : 0;
+        FILE *sf = fopen(sram_path, "wb");
+        if (sf && m && n) fwrite(m, 1, n, sf);
+        if (sf) fclose(sf);
+        fprintf(stderr, "save RAM: %u bytes\n", (unsigned)n);
+    }
     p_unload();
     p_deinit();
     return 0;

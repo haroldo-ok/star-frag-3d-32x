@@ -2,3 +2,6 @@ obj/
 tests/out/
 tests/emu/
 tests/harness
+obj_testwin/
+obj_testarms/
+rom/starfrag32x_test*.32x
