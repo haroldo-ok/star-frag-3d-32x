@@ -53,7 +53,7 @@ COBJS = $(OBJDIR)/hw.o $(OBJDIR)/sound.o $(OBJDIR)/render.o $(OBJDIR)/hud.o \
 OBJS  = $(OBJDIR)/sh2_crt0.o $(COBJS)
 HDRS  = $(wildcard $(SRCDIR)/*.h) $(SRCDIR)/gen/assets.h
 
-.PHONY: all clean assets check test host testwin testarms
+.PHONY: all clean assets check test host testwin testarms bench
 
 all: $(DISTDIR)/$(TARGET).32x
 
@@ -108,8 +108,12 @@ testwin:
 testarms:
 	$(MAKE) OBJDIR=obj_testarms TARGET=starfrag32x_testarms EXTRA_FLAGS=-DTESTARMS all
 
+# benchmark ROM: every frame is rendered 4 times per flip (tests/bench.py)
+bench:
+	$(MAKE) OBJDIR=obj_bench TARGET=starfrag32x_bench EXTRA_FLAGS=-DBENCH all
+
 clean:
-	rm -rf $(OBJDIR) obj_testwin obj_testarms $(DISTDIR)/$(TARGET).32x $(DISTDIR)/starfrag32x_test*.32x
+	rm -rf $(OBJDIR) obj_testwin obj_testarms obj_bench $(DISTDIR)/$(TARGET).32x $(DISTDIR)/starfrag32x_test*.32x
 
 check: all
 	python3 tests/verify_rom.py $(DISTDIR)/$(TARGET).32x $(OBJDIR)/$(TARGET).elf --title "STAR FRAG" \

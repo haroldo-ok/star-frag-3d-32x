@@ -13,8 +13,8 @@ import json, os, re, subprocess, sys, struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..')
-ROMS = {'main': 'starfrag32x', 'testwin': 'starfrag32x_testwin', 'testarms': 'starfrag32x_testarms'}
-OBJ = {'main': 'obj', 'testwin': 'obj_testwin', 'testarms': 'obj_testarms'}
+ROMS = {'main': 'starfrag32x', 'testwin': 'starfrag32x_testwin', 'testarms': 'starfrag32x_testarms', 'bench': 'starfrag32x_bench'}
+OBJ = {'main': 'obj', 'testwin': 'obj_testwin', 'testarms': 'obj_testarms', 'bench': 'obj_bench'}
 CORE = os.path.join(HERE, 'emu', 'picodrive_libretro.so')
 HARNESS = os.path.join(HERE, 'harness')
 OUT = os.path.join(HERE, 'out')

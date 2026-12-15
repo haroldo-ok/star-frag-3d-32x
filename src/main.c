@@ -480,6 +480,21 @@ static u8 humans_start(void)
 
 static void draw_frame(void)
 {
+#ifdef BENCH
+    /* benchmark build: draw each frame 4 times before the flip, so the frame
+       counter measures rendering work rather than whole VBlank periods */
+    int rep;
+    for (rep = 0; rep < 3; rep++) {
+        rframe.frame = frame_no;
+        hw_render_kick();
+        render_job(0);
+        if (rframe.njobs > 2) render_job(2);
+        hud_game_update();
+        hw_render_wait();
+        if (vmode) render_overlay(0);
+        frames_drawn++;
+    }
+#endif
     rframe.frame = frame_no;
     hw_render_kick();                  /* slave: the odd jobs */
     render_job(0);

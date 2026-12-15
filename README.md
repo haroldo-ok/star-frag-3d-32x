@@ -51,7 +51,7 @@ All of the MD edition's content is here, including everything from its second up
 
 ![screens](shots/montage32x.png)
 
-`rom/starfrag32x.32x` is a 2.5 MB ROM with 8 KB of battery-backed save RAM. It has only been tested
+`rom/starfrag32x.32x` is a 2 MB ROM with 8 KB of battery-backed save RAM. It has only been tested
 in PicoDrive, run headless through libretro, at 60 Hz and 50 Hz. **It has not been run on a real
 32X.**
 
@@ -101,8 +101,9 @@ reads pads as 3-button.
 
 - A split view is 152 px wide and the full-width view 304 px. Rays are 2 px wide (high detail) or
   4 px (low). A ray is one or two 16-bit framebuffer writes per row, with a doubled colour map.
-- The first-person weapons are the MD edition's full-width frames, scaled down for the split views
-  to the size the MD edition uses there.
+- The first-person weapons are the MD edition's frames, which place each gun where Doom does: at the
+  bottom of the view, with the muzzle reaching just past the middle so the horizon (and anyone
+  standing on it) stays visible. The split views use the size the MD edition uses there.
 - Walls use a DDA over the 32×32 map.
 - Floors are drawn row by row. The eye is at half the wall height, so the ceiling row mirrored about
   the horizon hits the same texel. One texel walk feeds the floor and the ceiling (or the sky).
@@ -113,11 +114,11 @@ reads pads as 3-button.
 
 - Reads the pads: the two ports (3- and 6-button), a Team Player (TH/TR handshake, 3- and 6-button
   pads) or a 4-Way Play.
-- Reads and writes the save RAM for the SH-2. Save RAM sits at cartridge $200000, which on a
-  2.5 MB ROM is also where the ROM's last half megabyte is. As in the MD edition, it is switched in
-  (with $A130F1) only for the moment of each byte, with interrupts off. The 68000 reaches it through
-  the bank window. The link puts all code and small tables, the sound effects and the music
-  first, so nothing that could be read meanwhile lies above 2 MB.
+- Reads and writes the save RAM for the SH-2. Save RAM sits at cartridge $200000, just past the
+  2 MB ROM. It is switched in (with $A130F1) only for the moment of each byte, with interrupts off,
+  and the 68000 reaches it through the bank window. Should the ROM grow past 2 MB again, the save
+  RAM would hide its top while switched in. So the link already puts all code and small tables, the
+  sound effects and the music first, where nothing that could be read meanwhile lies above 2 MB.
 - Counts VBlanks.
 - Plays the MD edition's music on the YM2612 and PSG. All of it is from Brutal Doom: each arena
   has its own deathmatch track (D_DM05, 06, 07, 08 or 10), D_DM08 is also the title theme, and an
@@ -145,15 +146,21 @@ reads pads as 3-button.
 | COMM12 | VBlank counter |
 | COMM14 | adapter type and pads present |
 
-Measured in headless PicoDrive. These are relative figures only: PicoDrive models neither the SH-2
-caches nor SDRAM wait states, so real hardware will be slower.
+**Frame rate** (`make bench && python3 tests/bench.py`). Measured in headless PicoDrive while
+player 1 walks and turns for 20 s. "Game" is the frame rate you see. A flip waits for the vertical
+blank, so each frame shows for 1, 2 or 3 VBlanks (60, 30 or 20 fps) and the figure is an average of
+those. "Render" comes from a benchmark build that draws every frame 4 times per flip: it shows how
+fast the renderer really is, which the game figure rounds away.
 
-| situation | high detail | low detail |
-|---|---|---|
-| 1 player vs CPU (full-width view) | ~30 | |
-| 2 humans (split screen) | ~45–51 | |
-| 3 players, turning | ~31 | ~59 |
-| 4 players (4 views) | ~30 | |
+| layout | game HIGH | game LOW | render HIGH | render LOW |
+|---|---|---|---|---|
+| player 1 vs CPU (one 304-px view) | 51–57 | 60 | 59–60 | 84–97 |
+| 2 humans (two 152-px views) | 45–59 | 60 | 53–60 | ~80 |
+| 3 players (three views) | 30 | 60 | 41–42 | 61–65 |
+| 4 players (four views) | 30 | 60 | 39–40 | ~60 |
+
+(ranges: arenas 1, 2 and 7). PicoDrive models neither the SH-2 caches nor SDRAM wait states, so real
+hardware will be slower: read these as relative figures.
 
 ## About the wall textures
 
@@ -181,6 +188,7 @@ the test emulator.
     make host       # desktop build of the rules + renderer (obj/host_sim)
     make testwin    # test ROM: player 1 wins every match at once (-DTESTWIN)
     make testarms   # test ROM: everyone spawns with every weapon (-DTESTARMS)
+    make bench      # benchmark ROM for tests/bench.py (-DBENCH)
 
 `assets_md/md_assets.json` is the MD edition's generated data. `tools/dump_md.c` makes it by
 compiling that repository's `src/gen/*.c` on the host. To regenerate the 32X assets from it, run:

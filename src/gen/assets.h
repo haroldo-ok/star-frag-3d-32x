@@ -49,7 +49,7 @@ extern const unsigned char * const radar_tiles;
 #define G_BLOOD1 28
 #define G_MEGA1 29
 extern const SprImg spr_tab[NSPR], wpn_tab[NWEAPONS * 3];
-extern const unsigned short wpn_split_scale[NWEAPONS];
+extern const unsigned int wpn_split_scale[NWEAPONS];
 extern const unsigned char * const face_tiles[NSKINS];
 extern const unsigned char skin_color[NSKINS];
 extern const unsigned char * const title_img;
